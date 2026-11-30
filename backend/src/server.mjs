@@ -1,3 +1,4 @@
+import { resolveInstallerRegistryCredentials } from './installer-registry-credentials.mjs';
 import { googleDriveErrorDetails } from './google-drive-errors.mjs';
 import http from 'node:http';
 import https from 'node:https';
@@ -49,7 +50,7 @@ const googleCredentialsPath = process.env.TRONSOFTOS_GOOGLE_CREDENTIALS || path.
 const googleOauthDir = process.env.TRONSOFTOS_GOOGLE_OAUTH_DIR || path.join(stateDir, 'google-oauth');
 const frontendDist = process.env.TRONSOFTOS_FRONTEND_DIST || path.join(appRoot, 'frontend/dist');
 const haSyncLogDir = process.env.TRONSOFTOS_HA_SYNC_LOG_DIR || path.join(appRoot, 'logs', 'ha-sync');
-const installerSecretsUrl = process.env.TRONSOFTOS_INSTALLER_SECRETS_URL || 'https://tronsoft.bitrix24.com.br/file/MhJuIFtuaVf1PtvmtsfS';
+const installerSecretsUrl = process.env.TRONSOFTOS_INSTALLER_SECRETS_URL ?? 'https://tronsoft.bitrix24.com.br/file/MhJuIFtuaVf1PtvmtsfS';
 const FIXED_HA_SYNC_INTERVAL_MINUTES = 3;
 const HA_SYNC_CRITICAL_LAG_MINUTES = 20;
 const REMOTE_DASHBOARD_TIMEOUT_MS = 20_000;
@@ -4487,35 +4488,18 @@ function cookieHeaderFromResponse(response) {
 }
 
 async function readInstallerRegistryCredentials() {
-  const candidates = [
-    path.join(stateDir, 'installer-secrets.env'),
-    path.join(appRoot, 'config/installer-secrets.env'),
-    '/etc/tronsoftos/installer-secrets.env'
-  ];
-
-  if (installerSecretsUrl) {
-    const hasLocalFallback = candidates.some(filePath => fs.existsSync(filePath));
-    try {
-      const downloaded = await downloadInstallerSecretsIfNeeded({ force: true });
-      if (downloaded) candidates.unshift(downloaded);
-    } catch (err) {
-      appendEvent('INSTALLER_SECRETS_DOWNLOAD_FAILED', { url: installerSecretsUrl, error: err.message });
-      if (!hasLocalFallback) throw err;
-    }
-  } else if (!candidates.some(filePath => fs.existsSync(filePath))) {
-    const downloaded = await downloadInstallerSecretsIfNeeded();
-    if (downloaded) candidates.unshift(downloaded);
-  }
-
-  for (const filePath of candidates) {
-    if (!fs.existsSync(filePath)) continue;
-    const env = parseEnvFile(filePath);
-    const registry = String(env.TRONSOFTOS_GHCR_REGISTRY || env.GHCR_REGISTRY || 'ghcr.io').trim();
-    const username = String(env.TRONSOFTOS_GHCR_USER || env.GHCR_USER || '').trim();
-    const token = String(env.TRONSOFTOS_GHCR_TOKEN || env.GHCR_TOKEN || '').trim();
-    if (registry && username && token) return { registry, username, token, source: filePath };
-  }
-  return null;
+  return resolveInstallerRegistryCredentials({
+    candidates: [
+      path.join(stateDir, 'installer-secrets.env'),
+      path.join(appRoot, 'config/installer-secrets.env'),
+      '/etc/tronsoftos/installer-secrets.env'
+    ],
+    exists: filePath => fs.existsSync(filePath),
+    readEnv: parseEnvFile,
+    offline: process.env.TRONSOFTOS_OFFLINE === 'true',
+    download: installerSecretsUrl ? () => downloadInstallerSecretsIfNeeded({ force: true }) : null,
+    onDownloadError: err => appendEvent('INSTALLER_SECRETS_DOWNLOAD_FAILED', { url: installerSecretsUrl, error: err.message })
+  });
 }
 
 function dockerRegistryLoginWithCredentials(credentials) {

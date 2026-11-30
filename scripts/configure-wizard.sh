@@ -51,6 +51,15 @@ download_installer_secrets() {
     echo "Instalacao offline: credenciais de registro serao configuradas posteriormente."
     return 0
   fi
+  if [ -n "${TRONSOFTOS_GHCR_USER:-${GHCR_USER:-}}" ] && {
+    [ -n "${TRONSOFTOS_GHCR_TOKEN:-${GHCR_TOKEN:-}}" ] || {
+      [ -n "${TRONSOFTOS_GHCR_TOKEN_ENC:-${GHCR_TOKEN_ENC:-}}" ] &&
+      [ -n "${TRONSOFTOS_GHCR_TOKEN_KEY:-${GHCR_TOKEN_KEY:-}}" ];
+    }
+  }; then
+    echo "Usando credenciais privadas locais da instalacao."
+    return 0
+  fi
   local url="${TRONSOFTOS_INSTALLER_SECRETS_URL:-${INSTALLER_SECRETS_URL:-${TRONCOMANDA_CREDENTIALS_URL:-}}}"
   [ -n "$url" ] || return 0
 
@@ -112,7 +121,7 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 77
 fi
 
-for secrets_file in "$APP_DIR/config/installer-secrets.env" "$ENV_DIR/installer-secrets.env"; do
+for secrets_file in "$APP_DIR/config/installer-secrets.env" "$ENV_DIR/installer-secrets.env" "$APP_DIR/state/installer-secrets.env"; do
   load_installer_secret_file "$secrets_file"
 done
 download_installer_secrets

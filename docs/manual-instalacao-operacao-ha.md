@@ -83,9 +83,12 @@ sudo bash install.sh
 
 3. Responda o assistente.
 
-Credenciais privadas do TronComanda/GHCR nao devem ficar no Git. Quando as
-imagens forem privadas, publique um arquivo `installer-secrets.env` no mesmo
-local privado usado para o `template.fdb` e informe a URL antes da instalacao:
+Credenciais privadas do TronComanda/GHCR nao devem ficar no Git. O assistente e
+o painel priorizam um arquivo local valido em `state/installer-secrets.env`,
+`config/installer-secrets.env` ou `/etc/tronsoftos/installer-secrets.env`.
+Mantenha o arquivo legivel apenas pelo servico e pelo administrador (modo 0600).
+Com credenciais locais completas, o Bitrix nao e consultado. Na ausencia delas,
+a instalacao online pode obter o arquivo do repositorio privado pela URL:
 
 ```bash
 sudo TRONSOFTOS_INSTALLER_SECRETS_URL="https://link-privado/installer-secrets.env" bash install.sh
@@ -96,6 +99,11 @@ O arquivo remoto deve conter apenas as variaveis de login, por exemplo
 ou a versao criptografada `TRONSOFTOS_GHCR_TOKEN_ENC` com
 `TRONSOFTOS_GHCR_TOKEN_KEY`. Durante a instalacao ele e baixado para
 `state/installer-secrets.env` com permissao restrita e usado para o `docker login`.
+
+Em modo offline nao ha tentativa de baixar credenciais. Instalar aplicativos
+privados sem internet tambem exige suas imagens Docker previamente carregadas;
+a ISO de nucleo inclui somente TronSoftOS/TronFire. As credenciais locais
+dispensam o Bitrix, mas nao o acesso ao GHCR para baixar imagens ausentes.
 
 Para instalacao simples:
 
