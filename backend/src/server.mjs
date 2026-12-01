@@ -4329,7 +4329,7 @@ async function writeTroncomandaSettings(body = {}) {
   if (next.biEnabled) profiles.push('bi');
 
   if ((next.kdsWebEnabled && !biOnlyChange) || next.biEnabled) {
-    try { await ensureTroncomandaRegistryLogin(); }
+    try { await ensureTroncomandaRegistryLogin(undefined, { allowLocalImages: true }); }
     catch { throw Object.assign(new Error('Nao foi possivel autenticar no GHCR. Configure o acesso ao registro antes de instalar os containers opcionais.'), { statusCode: 503 }); }
   }
 
@@ -4534,7 +4534,24 @@ function dockerRegistryLoginWithCredentials(credentials) {
   });
 }
 
-async function ensureTroncomandaRegistryLogin(job) {
+async function haveAllTroncomandaImages(branch = troncomandaBranch()) {
+  try {
+    const env = { ...dockerEnv(), ...troncomandaImageTagEnv(branch) };
+    const { stdout } = await run('docker', [...troncomandaComposeBaseArgs(), '--profile', '*', 'config', '--images'], { env, timeout: 15000, maxBuffer: 65536 });
+    const images = [...new Set(stdout.split(/\r?\n/).map(image => image.trim()).filter(Boolean))];
+    if (!images.length) return false;
+    await run('docker', ['image', 'inspect', '--format', '{{.Id}}', ...images], { env, timeout: 15000, maxBuffer: 65536 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function ensureTroncomandaRegistryLogin(job, { allowLocalImages = false, branch = troncomandaBranch() } = {}) {
+  if (allowLocalImages && await haveAllTroncomandaImages(branch)) {
+    if (job) appendActionLog(job, 'stdout', 'Usando imagens Docker locais; acesso ao registro dispensado.\n');
+    return { localImages: true };
+  }
   const credentials = await readInstallerRegistryCredentials();
   if (!credentials) {
     throw new Error('Credenciais GHCR nao encontradas para baixar imagens privadas do TronComanda');
@@ -4627,7 +4644,11 @@ function startAppAction(app, action, options = {}) {
   (async () => {
     try {
       if (app.name === 'troncomanda' && ['up', 'pull'].includes(action)) {
-        await ensureTroncomandaRegistryLogin(job);
+        const registry = await ensureTroncomandaRegistryLogin(job, { allowLocalImages: action === 'up', branch });
+        if (action === 'up' && registry?.localImages) {
+          for (const step of steps) if (step.command === 'docker' && step.args.includes('up')) step.args.push('--pull', 'never');
+          job.args = steps.flatMap(step => step.args);
+        }
         await writeEnvValuesPrivileged(troncomandaEnvPath(), troncomandaImageTagEnv(branch));
       }
     } catch (err) {

@@ -73,6 +73,18 @@ sudo nano .env
 sudo docker compose up -d
 ```
 
+## Retaguarda Web no proxy
+
+O build atual da Retaguarda usa raiz interna `/` e referencia recursos em
+`/_next/`. O proxy encaminha esse namespace para Retaguarda, enquanto Gerente,
+KDS, QR e BI mantem seus prefixos proprios. O HTML de `/retaguarda/` usa
+`Cache-Control: no-store`, evitando reutilizar HTML de um build antigo apos
+atualizacao; recursos com hash mantem o cache fornecido pela imagem.
+
+Para validar o roteamento com Nginx real e fixtures isoladas, execute
+`bash scripts/test-troncomanda-proxy.sh`. O teste requer Docker e as imagens
+indicadas no script, sem acesso a bancos ou configuracoes do cliente.
+
 ## Tron BI (opcional)
 
 Habilite **Tron BI** em **TronComanda > Ajustes dos containers**. O perfil `bi`
@@ -125,3 +137,11 @@ Ao mudar somente o botao BI, o backend cria/para somente `tron-bi`, sem recriar
 QR, API, Gerente, Retaguarda ou KDS. Clientes antigos que salvam outras opcoes
 preservam um BI ja habilitado. A listagem passa a incluir status/versao do BI em
 instalacoes existentes sem sobrescrever configuracoes personalizadas.
+
+## Imagens previamente carregadas
+
+Quando todas as imagens do Compose para a branch selecionada ja estao no Docker,
+Instalar usa essas imagens com `--pull never`, sem login online no GHCR. Isso
+permite instalar os aplicativos de uma ISO com imagens incluidas, mantendo cada
+opcao do painel independente. Atualizar continua autenticando e baixando novas
+imagens; imagens ausentes tambem preservam o fluxo online normal.
