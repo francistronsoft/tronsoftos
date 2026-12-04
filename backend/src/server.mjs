@@ -1,5 +1,6 @@
 import { resolveInstallerRegistryCredentials } from './installer-registry-credentials.mjs';
 import { googleDriveErrorDetails } from './google-drive-errors.mjs';
+import { publicQrWaiterSettings, renderQrWaiterUpdate } from './troncomanda-qr-waiter.mjs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -4239,6 +4240,20 @@ function troncomandaQrEnvPath(env = parseEnvFile(troncomandaEnvPath())) {
   return path.join(troncomandaStorageRoot(env), 'qr-static/.env');
 }
 
+async function writeTroncomandaQrWaiterSettings(body = {}) {
+  const filePath = troncomandaQrEnvPath();
+  const existing = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : '';
+  const result = renderQrWaiterUpdate(existing, body);
+  if (result.changed) {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    // Preserve the inode of the file bind-mounted into the QR container.
+    // The QR reads .env on each visit, so no container needs to restart.
+    fs.writeFileSync(filePath, result.content, { mode: 0o644 });
+    appendEvent('TRONCOMANDA_QR_WAITER_UPDATED', result.settings);
+  }
+  return result.settings;
+}
+
 function normalizedProfiles(value) {
   return new Set(String(value || '')
     .split(',')
@@ -4264,6 +4279,7 @@ async function troncomandaSettings() {
   return {
     branch: troncomandaBranch(),
     tableRequired: String(qrEnv.TABLE_REQUERID ?? env.TRONCOMANDA_TABLE_REQUIRED ?? '0') === '1',
+    qrWaiter: publicQrWaiterSettings(qrEnv),
     cardapioLiteEnabled: profiles.has('cardapio'),
     retaguardaWebEnabled: profiles.has('retaguarda'),
     gerenteWebEnabled: profiles.has('gerente'),
@@ -6437,6 +6453,7 @@ async function handleApi(req, reply, url) {
   if (req.method === 'GET' && url.pathname === '/api/apps') return json(reply, 200, { apps: await appsStatus() });
   if (req.method === 'GET' && url.pathname === '/api/troncomanda/settings') return json(reply, 200, await troncomandaSettings());
   if (req.method === 'PATCH' && url.pathname === '/api/troncomanda/settings') return json(reply, 200, await writeTroncomandaSettings(await readBody(req)));
+  if (req.method === 'PATCH' && url.pathname === '/api/troncomanda/qr-waiter') return json(reply, 200, await writeTroncomandaQrWaiterSettings(await readBody(req)));
   if (req.method === 'POST' && url.pathname === '/api/troncomanda/access/test') return json(reply, 200, await troncomandaAccessTest());
   if (req.method === 'POST' && url.pathname === '/api/apps/registry-login') return json(reply, 200, await dockerRegistryLogin(await readBody(req)));
   const actionJobMatch = url.pathname.match(/^\/api\/actions\/([^/]+)$/);

@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { publicQrWaiterSettings } from './troncomanda-qr-waiter.mjs';
 
 const source = fs.readFileSync(new URL('./server.mjs', import.meta.url), 'utf8');
 const extract = (start, end) => source.slice(source.indexOf(start), source.indexOf(end));
 function harness(profiles = 'cardapio,retaguarda,gerente') {
   const env = { COMPOSE_PROFILES: profiles }, writes = [], commands = [];
   const context = vm.createContext({
+    publicQrWaiterSettings,
     path, appRoot: '/opt/test', parseEnvFile: file => file.replaceAll('\\', '/').endsWith('qr-static/.env') ? { TABLE_REQUERID: '1' } : { ...env },
     containerStatus: async names => names.map(name => ({ name, status: 'running' })),
     writeEnvValuesPrivileged: async (file, values) => { writes.push({ file, values }); if (file.includes('apps')) Object.assign(env, values); },

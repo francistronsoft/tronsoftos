@@ -54,6 +54,15 @@ repetir a URL publica da aplicacao.
 
 Dados persistentes:
 
+O garcom automatico do QR das mesas e configurado em TronComanda >
+Garcom do QR nas mesas. Informe um login existente no ERP e sua senha.
+Esses valores ficam em `qr-static/.env`, nas chaves `servidor_login_garcom`
+e `servidor_senha_garcom`, preservando `TABLE_REQUERID` e outras opcoes.
+O QR le esse arquivo a cada acesso; salvar nao reinicia containers nem Firebird.
+A API retorna somente se ha senha configurada. Deixar a senha vazia ao salvar
+mantem a atual; desligar a entrada automatica limpa somente essas duas chaves.
+Instalacoes existentes nao recebem credenciais padrao e preservam as ja gravadas.
+
 - `/opt/tronfire-storage/troncomanda/qr-static`
 - `/opt/tronfire-storage/troncomanda/arquivos-nfe`
 - `/opt/tronfire-storage/troncomanda/sped-fiscal-sintegra`

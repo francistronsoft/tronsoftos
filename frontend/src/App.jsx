@@ -2973,6 +2973,12 @@ function TroncomandaSettings() {
   const settingsQuery = useQuery({ queryKey: ['troncomanda-settings'], queryFn: () => api('/api/troncomanda/settings') });
   const settings = settingsQuery.data || {};
   const [form, setForm] = useState(null);
+  const [waiterForm, setWaiterForm] = useState(null);
+  const waiterValues = waiterForm || {
+    enabled: settings.qrWaiter?.enabled || false,
+    login: settings.qrWaiter?.login || '',
+    password: ''
+  };
   const values = form || {
     tableRequired: settings.tableRequired || false,
     cardapioLiteEnabled: settings.cardapioLiteEnabled || false,
@@ -3013,8 +3019,25 @@ function TroncomandaSettings() {
       queryClient.invalidateQueries({ queryKey: ['events'] });
     }
   });
+  const waiterMutation = useMutation({
+    mutationFn: payload => fetch('/api/troncomanda/qr-waiter', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(async response => {
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+      return data;
+    }),
+    onSuccess: data => {
+      setWaiterForm({ enabled: data.enabled, login: data.login, password: '' });
+      queryClient.invalidateQueries({ queryKey: ['troncomanda-settings'] });
+      queryClient.invalidateQueries({ queryKey: ['events'] });
+    }
+  });
+  const setWaiterValue = (key, value) => setWaiterForm(previous => ({ ...(previous || waiterValues), [key]: value }));
   const setValue = (key, value) => setForm(previous => ({ ...(previous || values), [key]: value }));
-  const busy = settingsQuery.isFetching || mutation.isPending || accessTestMutation.isPending;
+  const busy = settingsQuery.isFetching || mutation.isPending || accessTestMutation.isPending || waiterMutation.isPending;
   const containerStatus = name => settings.containers?.find(item => item.name === name)?.status || '-';
   const containerVersion = name => {
     const container = settings.containers?.find(item => item.name === name);
@@ -3025,6 +3048,7 @@ function TroncomandaSettings() {
   };
 
   return (
+    <div className="space-y-5">
     <Card title="Ajustes dos containers" icon={Utensils} action={<StatusPill value={settingsQuery.isError ? 'warning' : 'config'} />}>
       <div className="grid gap-5 xl:grid-cols-[1fr_0.9fr]">
         <form
@@ -3144,6 +3168,33 @@ function TroncomandaSettings() {
         </div>
       </div>
     </Card>
+    <Card title="Garcom do QR nas mesas" icon={Table2}>
+      <form className="space-y-3" onSubmit={event => {
+        event.preventDefault();
+        waiterMutation.mutate(waiterValues);
+      }}>
+        <ToggleSwitch
+          label="Entrada automatica pelo QR da mesa"
+          description="Usa um garcom ja cadastrado no ERP ao abrir o cardapio pelo QR."
+          icon={Table2}
+          checked={waiterValues.enabled}
+          onChange={value => setWaiterValue('enabled', value)}
+          disabled={busy || settingsQuery.isError}
+        />
+        {waiterValues.enabled ? <div className="grid gap-3 md:grid-cols-2">
+          <Field label="Login do garcom" value={waiterValues.login} onChange={value => setWaiterValue('login', value)} autoComplete="off" />
+          <Field label="Senha do garcom" type="password" value={waiterValues.password} onChange={value => setWaiterValue('password', value)} placeholder={settings.qrWaiter?.passwordConfigured ? 'manter senha atual se vazio' : 'informe a senha'} autoComplete="new-password" />
+        </div> : null}
+        <div className="flex flex-wrap items-center gap-3">
+          <button disabled={busy || settingsQuery.isError} className="inline-flex items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50">
+            <Save className="h-4 w-4" /> Salvar garcom do QR
+          </button>
+          {waiterMutation.isSuccess ? <span className="text-sm text-green-700">Salvo. Reabra o QR da mesa para usar a configuracao.</span> : null}
+          {waiterMutation.isError ? <span className="text-sm text-red-700">{waiterMutation.error.message}</span> : null}
+        </div>
+      </form>
+    </Card>
+    </div>
   );
 }
 
