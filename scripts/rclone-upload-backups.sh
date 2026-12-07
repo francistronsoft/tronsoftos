@@ -6,7 +6,9 @@ RCLONE_CONFIG="${RCLONE_CONFIG:-/opt/tronsoftos/config/rclone/rclone.conf}"
 RCLONE_REMOTE="${RCLONE_REMOTE:-}"
 RCLONE_BACKUP_PATH="${RCLONE_BACKUP_PATH:-tronsoftos/backups}"
 RCLONE_BIND="${RCLONE_BIND:-0.0.0.0}"
-RCLONE_REMOTE_RETENTION_DAYS="${RCLONE_REMOTE_RETENTION_DAYS:-30}"
+RCLONE_REMOTE_RETENTION_DAYS="${RCLONE_REMOTE_RETENTION_DAYS:-}"
+RCLONE_CLEANUP_BACKUP_TRASH="${RCLONE_CLEANUP_BACKUP_TRASH:-}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FIREBIRD_BACKUP_DIR="${FIREBIRD_BACKUP_DIR:-/opt/tronfire-storage/firebird/backups}"
 NODE_ROLE="${TRONFIRE_NODE_ROLE:-${TRONSOFTOS_NODE_ROLE:-primary}}"
 UPLOAD_ONLY_ROLE="${RCLONE_UPLOAD_ONLY_ROLE:-primary}"
@@ -26,25 +28,33 @@ fix_rclone_config_permissions() {
   esac
 }
 
-if [ -f "$RCLONE_SETTINGS" ] && command -v node >/dev/null 2>&1; then
-  eval "$(node - "$RCLONE_SETTINGS" <<'NODE'
+if command -v node >/dev/null 2>&1; then
+  policy_values="$(RCLONE_REMOTE="$RCLONE_REMOTE" RCLONE_REMOTE_RETENTION_DAYS="$RCLONE_REMOTE_RETENTION_DAYS" RCLONE_CLEANUP_BACKUP_TRASH="$RCLONE_CLEANUP_BACKUP_TRASH" node - "$RCLONE_SETTINGS" "$SCRIPT_DIR/../backend/src/cloud-backup-policy.mjs" <<'NODE'
 const fs = require('fs');
-const settings = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const { cloudBackupPolicy } = require(process.argv[3]);
+const exists = fs.existsSync(process.argv[2]);
+const settings = exists ? JSON.parse(fs.readFileSync(process.argv[2], 'utf8')) : {};
+const policy = cloudBackupPolicy(settings, process.env, exists);
 const q = value => `'${String(value ?? '').replace(/'/g, `'\\''`)}'`;
-if (settings.enabled !== true) console.log('RCLONE_DISABLED=true');
+if (exists && settings.enabled !== true) console.log('RCLONE_DISABLED=true');
+console.log('RCLONE_REMOTE_RETENTION_DAYS=' + policy.remoteRetentionDays);
+console.log('RCLONE_CLEANUP_BACKUP_TRASH=' + policy.cleanupBackupTrash);
 for (const [env, key] of [
   ['RCLONE_BIN', 'bin'],
   ['RCLONE_CONFIG', 'config'],
   ['RCLONE_REMOTE', 'remote'],
   ['RCLONE_BACKUP_PATH', 'path'],
   ['RCLONE_BIND', 'bind'],
-  ['RCLONE_REMOTE_RETENTION_DAYS', 'remoteRetentionDays'],
   ['UPLOAD_ONLY_ROLE', 'uploadOnlyRole']
 ]) {
   if (settings[key]) console.log(`${env}=${q(settings[key])}`);
 }
 NODE
-)"
+)" || { echo "Falha ao ler a politica de backups; nenhuma limpeza executada." >&2; exit 65; }
+  eval "$policy_values"
+else
+  RCLONE_REMOTE_RETENTION_DAYS="${RCLONE_REMOTE_RETENTION_DAYS:-30}"
+  RCLONE_CLEANUP_BACKUP_TRASH="${RCLONE_CLEANUP_BACKUP_TRASH:-false}"
 fi
 
 if [ "${RCLONE_DISABLED:-false}" = "true" ]; then
@@ -62,16 +72,44 @@ if [ -z "${RCLONE_REMOTE:-}" ]; then
   exit 0
 fi
 
+# A cleanup must never operate at Drive root or traverse outside the backup path.
+while [[ "$RCLONE_BACKUP_PATH" = /* ]]; do RCLONE_BACKUP_PATH="${RCLONE_BACKUP_PATH#/}"; done
+while [[ "$RCLONE_BACKUP_PATH" = */ ]]; do RCLONE_BACKUP_PATH="${RCLONE_BACKUP_PATH%/}"; done
+case "/$RCLONE_BACKUP_PATH/" in
+  //|*/../*|*/./*)
+    echo "Pasta de backups invalida; limpeza e upload cancelados." >&2
+    exit 64
+    ;;
+esac
+
 mkdir -p "$LOG_DIR"
 fix_rclone_config_permissions
-case "${RCLONE_REMOTE_RETENTION_DAYS:-30}" in
-  ''|*[!0-9]*) RCLONE_REMOTE_RETENTION_DAYS=30 ;;
+case "${RCLONE_REMOTE_RETENTION_DAYS:-3}" in
+  ''|*[!0-9]*) RCLONE_REMOTE_RETENTION_DAYS=3 ;;
 esac
 
 if [ "${RCLONE_REMOTE_RETENTION_DAYS:-0}" -gt 0 ]; then
   "$RCLONE_BIN" mkdir "${RCLONE_REMOTE}:${RCLONE_BACKUP_PATH}" \
     --bind "$RCLONE_BIND" \
     --config "$RCLONE_CONFIG"
+
+  if [ "$RCLONE_CLEANUP_BACKUP_TRASH" = true ]; then
+    "$RCLONE_BIN" delete "${RCLONE_REMOTE}:${RCLONE_BACKUP_PATH}" \
+      --bind "$RCLONE_BIND" \
+      --config "$RCLONE_CONFIG" \
+      --min-age "${RCLONE_REMOTE_RETENTION_DAYS}d" \
+      --drive-trashed-only \
+      --drive-use-trash=false \
+      --drive-skip-shortcuts \
+      --filter "+ *.gbk" \
+      --filter "+ *.fbk" \
+      --filter "+ *.gbk.gz" \
+      --filter "+ *.fbk.gz" \
+      --filter "+ *.manifest.json" \
+      --filter "- *" \
+      --log-file "$LOG_DIR/trash-retention.log" \
+      --log-level INFO
+  fi
 
   "$RCLONE_BIN" delete "${RCLONE_REMOTE}:${RCLONE_BACKUP_PATH}" \
     --bind "$RCLONE_BIND" \
@@ -84,6 +122,7 @@ if [ "${RCLONE_REMOTE_RETENTION_DAYS:-0}" -gt 0 ]; then
     --filter "+ *.manifest.json" \
     --filter "- *" \
     --drive-use-trash=false \
+    --drive-skip-shortcuts \
     --log-file "$LOG_DIR/retention.log" \
     --log-level INFO
 fi

@@ -1051,7 +1051,7 @@ async function databases() {
             <div class="d-flex flex-wrap gap-2">
               <label class="small text-muted">Frequencia
                 <div class="input-group input-group-sm">
-                  <input class="form-control" type="number" min="1" max="10080" step="1" data-backup-frequency="${d.id}" value="${escapeHtml(d.backupFrequencyMinutes || 20)}">
+                  <input class="form-control" type="number" min="1" max="10080" step="1" data-backup-frequency="${d.id}" value="${escapeHtml(d.backupFrequencyMinutes || 30)}">
                   <span class="input-group-text">min</span>
                 </div>
               </label>
@@ -1250,7 +1250,7 @@ async function databases() {
   document.querySelectorAll('[data-save-backup]').forEach(b => b.onclick = async () => {
     const id = b.dataset.saveBackup;
     const enabled = document.querySelector(`[data-backup-enabled="${id}"]`).checked;
-    const backupFrequencyMinutes = Number(document.querySelector(`[data-backup-frequency="${id}"]`)?.value || 20);
+    const backupFrequencyMinutes = Number(document.querySelector(`[data-backup-frequency="${id}"]`)?.value || 30);
     const retentionDays = Number(document.querySelector(`[data-backup-retention="${id}"]`)?.value || 30);
     await api(`/api/databases/${id}/backup-settings`, { method:'PATCH', body: JSON.stringify({ backupEnabled: enabled, backupFrequencyMinutes, retentionDays }) });
     b.textContent = 'Salvo';

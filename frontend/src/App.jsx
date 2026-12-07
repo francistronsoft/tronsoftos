@@ -1650,7 +1650,8 @@ function BackupsView({ dashboard }) {
     path: rclone.path || 'tronsoftos/backups',
     uploadOnlyRole: rclone.uploadOnlyRole || 'primary',
     bind: rclone.bind || '0.0.0.0',
-    remoteRetentionDays: rclone.remoteRetentionDays || 30,
+    remoteRetentionDays: rclone.remoteRetentionDays || 3,
+    cleanupBackupTrash: rclone.cleanupBackupTrash === true,
     configContent: ''
   };
   const centralApplyMutation = useMutation({
@@ -1741,7 +1742,8 @@ function BackupsView({ dashboard }) {
               {quota?.activationUrl ? <a className="font-medium text-sky-700 hover:text-sky-900" href={quota.activationUrl} target="_blank" rel="noreferrer">Habilitar Google Drive API</a> : null}
             </div>
             <div className="mt-2 text-xs text-slate-500">
-              Retencao remota: backups no Google Drive com mais de {values.remoteRetentionDays || 30} dia(s) serao removidos no proximo upload automatico. Use um valor compativel com a conta Google autorizada.
+              Retencao remota: backups no Google Drive com mais de {values.remoteRetentionDays || 3} dia(s) serao removidos no proximo upload automatico.
+              {values.cleanupBackupTrash ? ' A limpeza inclui somente backups antigos da lixeira, dentro da pasta configurada.' : ''}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 lg:justify-end">

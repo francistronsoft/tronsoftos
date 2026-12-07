@@ -1,6 +1,7 @@
 import { resolveInstallerRegistryCredentials } from './installer-registry-credentials.mjs';
 import { googleDriveErrorDetails } from './google-drive-errors.mjs';
 import { publicQrWaiterSettings, renderQrWaiterUpdate } from './troncomanda-qr-waiter.mjs';
+import { cloudBackupPolicy } from './cloud-backup-policy.mjs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -1113,6 +1114,7 @@ function defaultRcloneConfigPath() {
 }
 
 function rawRcloneSettings() {
+  const saved = readJson(rcloneSettingsPath, {});
   return {
     enabled: false,
     bin: process.env.RCLONE_BIN || '/usr/bin/rclone',
@@ -1121,9 +1123,9 @@ function rawRcloneSettings() {
     path: process.env.RCLONE_BACKUP_PATH || 'tronsoftos/backups',
     uploadOnlyRole: process.env.RCLONE_UPLOAD_ONLY_ROLE || 'primary',
     bind: process.env.RCLONE_BIND || '0.0.0.0',
-    remoteRetentionDays: Number(process.env.RCLONE_REMOTE_RETENTION_DAYS || 30),
     accountEmail: '',
-    ...readJson(rcloneSettingsPath, {})
+    ...saved,
+    ...cloudBackupPolicy(saved, process.env, fs.existsSync(rcloneSettingsPath))
   };
 }
 
@@ -1138,7 +1140,8 @@ function publicRcloneSettings(settings = rawRcloneSettings()) {
     path: settings.path || 'tronsoftos/backups',
     uploadOnlyRole: settings.uploadOnlyRole || 'primary',
     bind: settings.bind || process.env.RCLONE_BIND || '0.0.0.0',
-    remoteRetentionDays: Number(settings.remoteRetentionDays || 30),
+    remoteRetentionDays: Number(settings.remoteRetentionDays || 3),
+    cleanupBackupTrash: settings.cleanupBackupTrash === true,
     accountEmail: settings.accountEmail || '',
     tokenStatus
   };
@@ -1154,14 +1157,15 @@ function normalizeRcloneSettings(body) {
     path: String(body.path || '').trim() || 'tronsoftos/backups',
     uploadOnlyRole: String(body.uploadOnlyRole || 'primary').trim(),
     bind: String(body.bind || current.bind || process.env.RCLONE_BIND || '0.0.0.0').trim(),
-    remoteRetentionDays: Number(body.remoteRetentionDays || current.remoteRetentionDays || 30),
+    remoteRetentionDays: Number(body.remoteRetentionDays || current.remoteRetentionDays || 3),
+    cleanupBackupTrash: body.cleanupBackupTrash === undefined ? current.cleanupBackupTrash === true : body.cleanupBackupTrash === true,
     accountEmail: String(body.accountEmail || current.accountEmail || '').trim()
   };
   if (!next.bin.startsWith('/')) throw new Error('caminho do rclone deve ser absoluto');
   if (!next.config.startsWith('/')) throw new Error('caminho do rclone.conf deve ser absoluto');
   if (next.enabled && !next.remote) throw new Error('remote rclone nao informado');
   if (!['primary', 'standby', 'recovery', 'any'].includes(next.uploadOnlyRole)) throw new Error('role de upload invalida');
-  next.remoteRetentionDays = Math.max(1, Math.min(365, Math.round(Number.isFinite(next.remoteRetentionDays) ? next.remoteRetentionDays : 30)));
+  next.remoteRetentionDays = Math.max(1, Math.min(365, Math.round(Number.isFinite(next.remoteRetentionDays) ? next.remoteRetentionDays : 3)));
   return next;
 }
 
@@ -1457,7 +1461,7 @@ function saveGoogleDriveToken(body) {
     path: body.path || settings.path || 'tronsoftos/backups',
     uploadOnlyRole: body.uploadOnlyRole || settings.uploadOnlyRole || 'primary',
     bind: body.bind || settings.bind || '0.0.0.0',
-    remoteRetentionDays: body.remoteRetentionDays || settings.remoteRetentionDays || 30,
+    remoteRetentionDays: body.remoteRetentionDays || settings.remoteRetentionDays || 3,
     accountEmail: body.accountEmail || settings.accountEmail || '',
     configContent
   });
@@ -5804,7 +5808,7 @@ async function centralGoogleApply(body = {}) {
     path: rclone.path || body.path || current.path || 'tronsoftos/backups',
     uploadOnlyRole: body.uploadOnlyRole || current.uploadOnlyRole || 'primary',
     bind: body.bind || current.bind || '0.0.0.0',
-    remoteRetentionDays: body.remoteRetentionDays || current.remoteRetentionDays || 30,
+    remoteRetentionDays: body.remoteRetentionDays || current.remoteRetentionDays || 3,
     accountEmail: payload.account?.accountEmail || payload.accountEmail || current.accountEmail || '',
     configContent: rclone.configContent
   });

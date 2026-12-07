@@ -2,6 +2,20 @@
 
 TronFire é o gerenciador local de bancos Firebird 2.5 do ambiente `tronsoftOS`.
 
+## Padroes para novas instalacoes (0.1.152)
+
+Novos bancos usam backup a cada 30 minutos. O Google Drive conserva os ultimos
+3 dias; a limpeza automatica tambem remove definitivamente backups antigos que
+estejam na lixeira, somente dentro da pasta de backups configurada e com os
+formatos GBK/FBK, compactados ou seus manifestos. Atalhos sao ignorados.
+Arquivos recentes e a lixeira dos demais aplicativos permanecem preservados.
+
+A retencao local permanece em 30 dias. A migracao altera somente o DEFAULT
+da frequencia: nao regrava politicas existentes. Configuracoes de Drive antigas
+preservam a retencao salva e nao passam a limpar a lixeira automaticamente.
+Os novos assistentes gravam RCLONE_REMOTE_RETENTION_DAYS=3 e
+RCLONE_CLEANUP_BACKUP_TRASH=true; valores explicitos salvos continuam prioritarios.
+
 ## Escopo desta primeira base
 
 - Firebird 2.5.9 SuperClassic em Docker.
