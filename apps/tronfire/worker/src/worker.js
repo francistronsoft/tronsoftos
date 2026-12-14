@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import cron from 'node-cron';
 import { backupValidationFailurePolicy } from './validation-failure-policy.js';
+import { cleanupBackupLogs } from './backup-log-retention.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import http from 'node:http';
@@ -10,6 +11,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const prisma = new PrismaClient();
+let nextBackupLogCleanupAt = 0;
 const execFileAsync = promisify(execFile);
 const FIREBIRD_BIN = process.env.FIREBIRD_BIN || '/usr/local/firebird/bin';
 const FIREBIRD_CONTAINER = process.env.FIREBIRD_CONTAINER || 'tronfire_firebird25';
@@ -1642,10 +1644,23 @@ async function runAutomaticBackups() {
   }
   backupRunning = true;
   try {
+    const now = Date.now();
+    if (now >= nextBackupLogCleanupAt) {
+      nextBackupLogCleanupAt = now + 60 * 60 * 1000;
+      try {
+        const activeJobs = await prisma.backupJob.findMany({
+          where: { status: { in: ['RUNNING', 'PENDING'] } },
+          select: { logPath: true }
+        });
+        const removed = await cleanupBackupLogs('/firebird/logs', new Set(activeJobs.map(job => job.logPath)), now);
+        if (removed) console.log(`[worker] backup logs expirados removidos: ${removed}`);
+      } catch (error) {
+        console.error('[worker] backup log retention error:', error.message);
+      }
+    }
     const dbs = await prisma.managedDatabase.findMany({
       where: { backupEnabled: true, type: { not: 'ARQUIVADO' } }
     });
-    const now = Date.now();
     for (const db of dbs) {
       if (haSyncActive()) {
         console.log('[worker] backup agendado interrompido antes de iniciar novo banco: HA sync em execucao');
