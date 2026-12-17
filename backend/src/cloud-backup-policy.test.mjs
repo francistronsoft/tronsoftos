@@ -47,7 +47,15 @@ function uploader(settings, additions = {}) {
     'const fs = require("node:fs");',
     'const p = process.env.FIXTURE_CALLS;',
     'const calls = fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : [];',
-    'calls.push(process.argv.slice(2)); fs.writeFileSync(p, JSON.stringify(calls));'
+    'const args = process.argv.slice(2);',
+    'if (args.includes("--files-from-raw")) args.push(fs.readFileSync(args[args.indexOf("--files-from-raw") + 1], "utf8"));',
+    'calls.push(args); fs.writeFileSync(p, JSON.stringify(calls));',
+    'if (args[0] === "lsjson") console.log(JSON.stringify([',
+    '  { Path: "db/old.gbk.gz", ModTime: "2000-01-01T00:00:00Z" },',
+    '  { Path: "db/old.txt", ModTime: "2000-01-01T00:00:00Z" },',
+    '  { Path: "db/recent.gbk", ModTime: new Date().toISOString() },',
+    '  { Path: "../outside.fbk", ModTime: "2000-01-01T00:00:00Z" }',
+    ']));'
   ].join('\n'), { mode: 0o755 });
   if (settings !== undefined) fs.writeFileSync(settingsFile, typeof settings === 'string' ? settings : JSON.stringify({ enabled: true, remote: 'gdrive', path: 'tronsoftos/backups', ...settings }));
   const env = { ...process.env };
@@ -70,12 +78,16 @@ test('uploader targets only old backup files in the configured folder, including
   assert.equal(deletes.length, 2);
   for (const args of deletes) {
     assert.equal(args[1], 'gdrive:tronsoftos/backups');
-    assert.equal(args[args.indexOf('--min-age') + 1], '3d');
     assert.ok(args.includes('--drive-use-trash=false'));
     assert.ok(args.includes('--drive-skip-shortcuts'));
-    assert.ok(args.includes('+ *.gbk.gz') && args.includes('+ *.manifest.json') && args.includes('- *'));
   }
-  assert.equal(deletes.filter(args => args.includes('--drive-trashed-only')).length, 1);
+  const [trash, active] = deletes;
+  assert.ok(trash.includes('--drive-trashed-only'));
+  assert.ok(trash.includes('--files-from-raw'));
+  assert.equal(trash.at(-1), 'db/old.gbk.gz\n');
+  assert.ok(!active.includes('--drive-trashed-only'));
+  assert.equal(active[active.indexOf('--min-age') + 1], '3d');
+  assert.ok(active.includes('+ *.gbk.gz') && active.includes('+ *.manifest.json') && active.includes('- *'));
   assert.ok(!calls.some(args => args[0] === 'cleanup' || args[0] === 'purge'));
   const copy = calls.find(args => args[0] === 'copy');
   assert.equal(copy[copy.indexOf('--max-age') + 1], '3d');

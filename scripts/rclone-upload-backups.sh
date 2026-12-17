@@ -88,27 +88,51 @@ case "${RCLONE_REMOTE_RETENTION_DAYS:-3}" in
   ''|*[!0-9]*) RCLONE_REMOTE_RETENTION_DAYS=3 ;;
 esac
 
+cleanup_backup_trash() (
+  local target="${RCLONE_REMOTE}:${RCLONE_BACKUP_PATH}"
+  local candidates
+  candidates="$(mktemp)" || return 1
+  trap 'rm -f -- "$candidates"' EXIT
+  local -a drive_args=(--bind "$RCLONE_BIND" --config "$RCLONE_CONFIG"
+    --drive-trashed-only --drive-skip-shortcuts
+    --log-file "$LOG_DIR/trash-retention.log" --log-level INFO)
+
+  # Older rclone versions can miss trashed files when delete applies age filters.
+  "$RCLONE_BIN" lsjson "$target" --recursive --files-only "${drive_args[@]}" |
+    node -e '
+const fs = require("node:fs");
+const cutoff = Date.now() - Number(process.argv[1]) * 86400000;
+const entries = JSON.parse(fs.readFileSync(0, "utf8"));
+if (!Array.isArray(entries)) throw new Error("Invalid Drive trash listing");
+const listed = new Set();
+const ambiguous = new Set();
+for (const { Path: file } of entries) {
+  if (listed.has(file)) ambiguous.add(file);
+  listed.add(file);
+}
+for (const { Path: file, ModTime: modified } of entries) {
+  if (ambiguous.has(file)) continue;
+  if (typeof file !== "string" || /[\r\n]/.test(file) ||
+      file.split("/").some(part => !part || part === "." || part === "..")) continue;
+  if (!/\.(?:gbk(?:\.gz)?|fbk(?:\.gz)?|manifest\.json)$/.test(file)) continue;
+  if (Date.parse(modified) < cutoff) console.log(file);
+}
+' "$RCLONE_REMOTE_RETENTION_DAYS" >"$candidates" || return 1
+
+  [ -s "$candidates" ] || return 0
+  "$RCLONE_BIN" delete "$target" "${drive_args[@]}" \
+    --drive-use-trash=false --files-from-raw "$candidates"
+)
+
+trash_cleanup_failed=false
 if [ "${RCLONE_REMOTE_RETENTION_DAYS:-0}" -gt 0 ]; then
   "$RCLONE_BIN" mkdir "${RCLONE_REMOTE}:${RCLONE_BACKUP_PATH}" \
     --bind "$RCLONE_BIND" \
     --config "$RCLONE_CONFIG"
 
-  if [ "$RCLONE_CLEANUP_BACKUP_TRASH" = true ]; then
-    "$RCLONE_BIN" delete "${RCLONE_REMOTE}:${RCLONE_BACKUP_PATH}" \
-      --bind "$RCLONE_BIND" \
-      --config "$RCLONE_CONFIG" \
-      --min-age "${RCLONE_REMOTE_RETENTION_DAYS}d" \
-      --drive-trashed-only \
-      --drive-use-trash=false \
-      --drive-skip-shortcuts \
-      --filter "+ *.gbk" \
-      --filter "+ *.fbk" \
-      --filter "+ *.gbk.gz" \
-      --filter "+ *.fbk.gz" \
-      --filter "+ *.manifest.json" \
-      --filter "- *" \
-      --log-file "$LOG_DIR/trash-retention.log" \
-      --log-level INFO
+  if [ "$RCLONE_CLEANUP_BACKUP_TRASH" = true ] && ! cleanup_backup_trash; then
+    echo "Falha ao limpar backups vencidos na lixeira do Drive; o envio continuara." >&2
+    trash_cleanup_failed=true
   fi
 
   "$RCLONE_BIN" delete "${RCLONE_REMOTE}:${RCLONE_BACKUP_PATH}" \
@@ -146,3 +170,5 @@ fi
   --log-level INFO
 
 fix_rclone_config_permissions
+
+if [ "$trash_cleanup_failed" = true ]; then exit 1; fi
