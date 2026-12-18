@@ -156,18 +156,51 @@ if [ "${RCLONE_REMOTE_RETENTION_DAYS:-0}" -gt 0 ]; then
   copy_age_args=(--max-age "${RCLONE_REMOTE_RETENTION_DAYS}d")
 fi
 
+# The manifest is written only after gbak, compression and checksum complete.
+# Select completed pairs before copying; raw files without a manifest may still be growing.
+upload_list="$(mktemp)"
+trap 'rm -f -- "$upload_list"' EXIT
+node - "$FIREBIRD_BACKUP_DIR" "$RCLONE_REMOTE_RETENTION_DAYS" >"$upload_list" <<'NODE'
+const fs = require('node:fs');
+const path = require('node:path');
+const root = process.argv[2];
+const days = Number(process.argv[3]);
+const cutoff = days > 0 ? Date.now() - days * 86400000 : -Infinity;
+function visit(folder) {
+  for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+    const file = path.join(folder, entry.name);
+    if (entry.isDirectory()) { visit(file); continue; }
+    if (!entry.isFile() || !/\.(?:gbk|fbk)(?:\.gz)?\.manifest\.json$/.test(entry.name)) continue;
+    const backup = file.slice(0, -'.manifest.json'.length);
+    const relative = path.relative(root, backup);
+    if (/[\r\n]/.test(relative)) continue;
+    try {
+      const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (path.basename(manifest.backupPath || '') !== path.basename(backup) ||
+          !/^[a-f0-9]{64}$/i.test(manifest.backupSha256 || '') ||
+          !Number.isFinite(Date.parse(manifest.backupFinishedAt))) continue;
+      const stat = fs.lstatSync(backup);
+      if (!stat.isFile() || stat.size === 0 || stat.mtimeMs < cutoff) continue;
+      console.log(relative);
+      console.log(relative + '.manifest.json');
+    } catch (error) {
+      if (error.code && error.code !== 'ENOENT') throw error;
+      // A manifest being written or a pair concurrently removed is retried next cycle.
+    }
+  }
+}
+if (fs.existsSync(root)) visit(root);
+NODE
+
+if [ -s "$upload_list" ]; then
 "$RCLONE_BIN" copy "$FIREBIRD_BACKUP_DIR" "${RCLONE_REMOTE}:${RCLONE_BACKUP_PATH}" \
   --bind "$RCLONE_BIND" \
   --config "$RCLONE_CONFIG" \
   "${copy_age_args[@]}" \
-  --filter "+ *.gbk" \
-  --filter "+ *.fbk" \
-  --filter "+ *.gbk.gz" \
-  --filter "+ *.fbk.gz" \
-  --filter "+ *.manifest.json" \
-  --filter "- *" \
+  --files-from-raw "$upload_list" \
   --log-file "$LOG_DIR/upload.log" \
   --log-level INFO
+fi
 
 fix_rclone_config_permissions
 

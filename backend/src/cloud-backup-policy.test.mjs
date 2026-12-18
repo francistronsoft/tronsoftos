@@ -58,6 +58,18 @@ function uploader(settings, additions = {}) {
     ']));'
   ].join('\n'), { mode: 0o755 });
   if (settings !== undefined) fs.writeFileSync(settingsFile, typeof settings === 'string' ? settings : JSON.stringify({ enabled: true, remote: 'gdrive', path: 'tronsoftos/backups', ...settings }));
+  const backups = path.join(dir, 'backups');
+  fs.mkdirSync(backups);
+  for (const name of ['complete.gbk.gz', 'legacy.fbk', 'writing.gbk', 'unverified.gbk.gz']) {
+    fs.writeFileSync(path.join(backups, name), 'backup fixture');
+  }
+  for (const name of ['complete.gbk.gz', 'legacy.fbk']) {
+    fs.writeFileSync(path.join(backups, name + '.manifest.json'), JSON.stringify({
+      backupPath: '/firebird/backups/' + name, backupSha256: 'a'.repeat(64),
+      backupFinishedAt: new Date().toISOString()
+    }));
+  }
+  fs.writeFileSync(path.join(backups, 'unverified.gbk.gz.manifest.json'), '{');
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (/^RCLONE_|^TRONSOFTOS_(RCLONE|STATE|LOG)|^TRONFIRE_NODE_ROLE$/.test(key)) delete env[key];
   Object.assign(env, { RCLONE_BIN: fake, RCLONE_CONFIG: config, RCLONE_REMOTE: 'gdrive', TRONSOFTOS_RCLONE_SETTINGS: settingsFile, TRONSOFTOS_LOG_DIR: path.join(dir, 'logs'), FIREBIRD_BACKUP_DIR: path.join(dir, 'backups'), TRONFIRE_NODE_ROLE: 'primary', FIXTURE_CALLS: callsFile, ...additions });
@@ -91,6 +103,9 @@ test('uploader targets only old backup files in the configured folder, including
   assert.ok(!calls.some(args => args[0] === 'cleanup' || args[0] === 'purge'));
   const copy = calls.find(args => args[0] === 'copy');
   assert.equal(copy[copy.indexOf('--max-age') + 1], '3d');
+  assert.deepEqual(copy.at(-1).trim().split('\n').sort(), [
+    'complete.gbk.gz', 'complete.gbk.gz.manifest.json', 'legacy.fbk', 'legacy.fbk.manifest.json'
+  ]);
 });
 
 test('legacy uploader keeps its existing retention and does not enable trash cleanup', shell, () => {
