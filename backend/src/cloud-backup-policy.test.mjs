@@ -60,15 +60,16 @@ function uploader(settings, additions = {}) {
   if (settings !== undefined) fs.writeFileSync(settingsFile, typeof settings === 'string' ? settings : JSON.stringify({ enabled: true, remote: 'gdrive', path: 'tronsoftos/backups', ...settings }));
   const backups = path.join(dir, 'backups');
   fs.mkdirSync(backups);
-  for (const name of ['complete.gbk.gz', 'legacy.fbk', 'writing.gbk', 'unverified.gbk.gz']) {
+  for (const name of ['complete.gbk.gz', 'legacy.fbk', 'writing.gbk', 'unverified.gbk.gz', 'expired.gbk.gz']) {
     fs.writeFileSync(path.join(backups, name), 'backup fixture');
   }
-  for (const name of ['complete.gbk.gz', 'legacy.fbk']) {
+  for (const name of ['complete.gbk.gz', 'legacy.fbk', 'expired.gbk.gz']) {
     fs.writeFileSync(path.join(backups, name + '.manifest.json'), JSON.stringify({
       backupPath: '/firebird/backups/' + name, backupSha256: 'a'.repeat(64),
       backupFinishedAt: new Date().toISOString()
     }));
   }
+  fs.utimesSync(path.join(backups, 'expired.gbk.gz'), new Date(0), new Date(0));
   fs.writeFileSync(path.join(backups, 'unverified.gbk.gz.manifest.json'), '{');
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (/^RCLONE_|^TRONSOFTOS_(RCLONE|STATE|LOG)|^TRONFIRE_NODE_ROLE$/.test(key)) delete env[key];
@@ -102,7 +103,7 @@ test('uploader targets only old backup files in the configured folder, including
   assert.ok(active.includes('+ *.gbk.gz') && active.includes('+ *.manifest.json') && active.includes('- *'));
   assert.ok(!calls.some(args => args[0] === 'cleanup' || args[0] === 'purge'));
   const copy = calls.find(args => args[0] === 'copy');
-  assert.equal(copy[copy.indexOf('--max-age') + 1], '3d');
+  assert.ok(!copy.includes('--max-age'));
   assert.deepEqual(copy.at(-1).trim().split('\n').sort(), [
     'complete.gbk.gz', 'complete.gbk.gz.manifest.json', 'legacy.fbk', 'legacy.fbk.manifest.json'
   ]);
@@ -138,7 +139,7 @@ test('new installer environment makes the three-day policy effective even before
   assert.equal(result.status, 0, result.stderr);
   assert.ok(calls.some(args => args.includes('--drive-trashed-only')));
   const copy = calls.find(args => args[0] === 'copy');
-  assert.equal(copy[copy.indexOf('--max-age') + 1], '3d');
+  assert.ok(!copy.includes('--max-age'));
 });
 
 test('PostgreSQL migration changes only the default, preserving configured backup frequencies', { skip: process.env.BACKUP_POLICY_PG_TEST !== '1' }, async () => {

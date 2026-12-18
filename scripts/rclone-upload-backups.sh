@@ -151,11 +151,6 @@ if [ "${RCLONE_REMOTE_RETENTION_DAYS:-0}" -gt 0 ]; then
     --log-level INFO
 fi
 
-copy_age_args=()
-if [ "${RCLONE_REMOTE_RETENTION_DAYS:-0}" -gt 0 ]; then
-  copy_age_args=(--max-age "${RCLONE_REMOTE_RETENTION_DAYS}d")
-fi
-
 # The manifest is written only after gbak, compression and checksum complete.
 # Select completed pairs before copying; raw files without a manifest may still be growing.
 upload_list="$(mktemp)"
@@ -196,7 +191,6 @@ if [ -s "$upload_list" ]; then
 "$RCLONE_BIN" copy "$FIREBIRD_BACKUP_DIR" "${RCLONE_REMOTE}:${RCLONE_BACKUP_PATH}" \
   --bind "$RCLONE_BIND" \
   --config "$RCLONE_CONFIG" \
-  "${copy_age_args[@]}" \
   --files-from-raw "$upload_list" \
   --log-file "$LOG_DIR/upload.log" \
   --log-level INFO
