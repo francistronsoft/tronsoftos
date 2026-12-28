@@ -2,6 +2,7 @@ import { resolveInstallerRegistryCredentials } from './installer-registry-creden
 import { googleDriveErrorDetails } from './google-drive-errors.mjs';
 import { publicQrWaiterSettings, renderQrWaiterUpdate } from './troncomanda-qr-waiter.mjs';
 import { cloudBackupPolicy } from './cloud-backup-policy.mjs';
+import { cloudflareTunnelStatus } from './cloudflare-tunnel-status.mjs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -6201,6 +6202,7 @@ async function centralHeartbeat(token, payload) {
       cluster: centralClusterPayload(payload),
       backups: payload.backups || {},
       services: await centralServicesPayload(payload),
+      cloudflare: await cloudflareTunnelStatus({ settings: publicCloudflareSettings(), run }),
       metrics: {
         systemMetrics: centralSystemMetricsPayload(payload),
         firebird: centralFirebirdMetricsPayload(payload),
