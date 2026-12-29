@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import cron from 'node-cron';
 import { backupValidationFailurePolicy } from './validation-failure-policy.js';
+import { memoryAlertPolicy } from './memory-alert-policy.js';
 import { cleanupBackupLogs } from './backup-log-retention.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -683,6 +684,12 @@ async function resolveActiveAlertsByType(type) {
   });
 }
 
+async function applyMemoryAlert(prefix, label, memoryPercent) {
+  const { open, resolve } = memoryAlertPolicy(prefix, memoryPercent);
+  for (const type of resolve) await resolveActiveAlertsByType(type);
+  if (open) await createAlertOnce(open.type, open.severity, `${label} com memoria ${open.label}: ${memoryPercent.toFixed(1)}%`);
+}
+
 function firebirdConnectionFailureMessage(err) {
   const message = String(err?.message || err || '').toLowerCase();
   if (message.includes('internal error')) return 'erro interno do Firebird';
@@ -979,12 +986,7 @@ async function collectContainerMetrics() {
           blockOutputBytes
         }
       });
-      const mem = parsePercent(item.MemPerc) || 0;
-      if (target === FIREBIRD_CONTAINER && mem >= 95) {
-        await createAlertOnce('FIREBIRD_MEMORY_CRITICAL', 'CRITICAL', `Firebird com memoria critica: ${mem.toFixed(1)}%`);
-      } else if (target === FIREBIRD_CONTAINER && mem >= 85) {
-        await createAlertOnce('FIREBIRD_MEMORY_WARNING', 'WARNING', `Firebird com memoria em atencao: ${mem.toFixed(1)}%`);
-      }
+      if (target === FIREBIRD_CONTAINER) await applyMemoryAlert('FIREBIRD', 'Firebird', parsePercent(item.MemPerc));
     }
   } catch (err) {
     console.error('[worker] container metrics error', err.message);
@@ -1044,12 +1046,7 @@ async function collectHostFirebirdMetrics() {
       });
     }
 
-    const mem = memoryPercent || 0;
-    if (mem >= 95) {
-      await createAlertOnce('FIREBIRD_MEMORY_CRITICAL', 'CRITICAL', `Firebird host com memoria critica: ${mem.toFixed(1)}%`);
-    } else if (mem >= 85) {
-      await createAlertOnce('FIREBIRD_MEMORY_WARNING', 'WARNING', `Firebird host com memoria em atencao: ${mem.toFixed(1)}%`);
-    }
+    await applyMemoryAlert('FIREBIRD', 'Firebird host', livePids.length ? memoryPercent : null);
   } catch (err) {
     console.error('[worker] host firebird metrics error', err.message);
   }
@@ -1098,11 +1095,7 @@ async function collectHostHardwareMetrics() {
       }
     });
 
-    if (memoryPercent >= 95) {
-      await createAlertOnce('HOST_MEMORY_CRITICAL', 'CRITICAL', `Host com memoria critica: ${memoryPercent.toFixed(1)}%`);
-    } else if (memoryPercent >= 85) {
-      await createAlertOnce('HOST_MEMORY_WARNING', 'WARNING', `Host com memoria em atencao: ${memoryPercent.toFixed(1)}%`);
-    }
+    await applyMemoryAlert('HOST', 'Host', memoryPercent);
     if (temperatureCelsius !== null && temperatureCelsius >= 85) {
       await createAlertOnce('HOST_TEMPERATURE_CRITICAL', 'CRITICAL', `Host com temperatura critica: ${temperatureCelsius.toFixed(1)} C`);
     } else if (temperatureCelsius !== null && temperatureCelsius >= 70) {

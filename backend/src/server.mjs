@@ -6217,6 +6217,7 @@ async function centralHeartbeat(token, payload) {
           message: alert.message || title,
           code: stableAlertCode(alert),
           source: alert.source || 'TronSoftOS',
+          startedAt: alert.createdAt || null,
           details: alert.details || null
         };
       })
@@ -6249,6 +6250,7 @@ async function centralSendAlert(token, alert) {
       title,
       message: alert.message || title,
       code: stableAlertCode(alert),
+      startedAt: alert.createdAt || null,
       details: {
         source: 'tronsoftos',
         node: nodeIdentity(),
