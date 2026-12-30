@@ -1,3 +1,4 @@
+import { firebirdVersion } from './firebird-version.js';
 import 'dotenv/config';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -572,10 +573,11 @@ async function collectFirebirdAttachmentsForDatabase(db) {
     "  COALESCE(REPLACE(TRIM(MON$REMOTE_ADDRESS), '|', '/'), '') || '|' ||",
     "  COALESCE(REPLACE(TRIM(MON$REMOTE_PROCESS), '|', '/'), '') || '|' ||",
     "  COALESCE(CAST(MON$REMOTE_PID AS VARCHAR(20)), '') || '|' ||",
-    "  COALESCE(CAST(MON$TIMESTAMP AS VARCHAR(30)), '') || '|' ||",
+    "  COALESCE(CAST(CAST(MON$TIMESTAMP AS TIMESTAMP) AS VARCHAR(30)), '') || '|' ||",
     '  CAST(MON$STATE AS VARCHAR(10))',
     'FROM MON$ATTACHMENTS',
     'WHERE MON$ATTACHMENT_ID <> CURRENT_CONNECTION',
+    "  AND TRIM(MON$USER) NOT IN ('Cache Writer', 'Garbage Collector')",
     'ORDER BY MON$TIMESTAMP;',
     'COMMIT;',
     'QUIT;'
@@ -1500,7 +1502,7 @@ function backupManifestFor(db, backupPath, sha, validation = null) {
     backupPath,
     backupSha256: sha,
     backupFinishedAt: new Date().toISOString(),
-    firebirdVersion: '2.5.9',
+    firebirdVersion: firebirdVersion(),
     productionPath: db.filePath,
     standbyPath: db.standbyPath || standbyPathForAlias(db.alias),
     validation
@@ -2684,6 +2686,9 @@ app.post('/api/restores/from-upload', { preHandler: requireOperator }, async (re
       'if [ "$restore_src" != "$src" ]; then rm -f "$restore_src" || true; fi',
       'test -f "$temp_dest" || fail 63 "Restore terminou, mas o arquivo temporario nao foi encontrado: $temp_dest"',
       'chmod 0666 "$temp_dest" || fail 64 "Nao foi possivel ajustar permissao do banco restaurado: $temp_dest"',
+      // Backup vindo do Firebird 2.5: troca as funcoes ib_udf/fbudf, que o Firebird 5 nao carrega.
+      'udf_sql=/usr/local/firebird/misc/upgrade/udf/udf_replace.sql',
+      `if [ -f "$udf_sql" ]; then /usr/local/firebird/bin/isql -q -b -user SYSDBA -password ${shQuote(process.env.FIREBIRD_PASSWORD || 'masterkey')} -i "$udf_sql" "$temp_dest" >> "$log" 2>&1 || fail 72 "Falha ao adaptar funcoes antigas ao Firebird 5"; fi`,
       `${shQuote(`${firebirdExecMode === 'host' || firebirdExecMode === 'direct' ? '/usr/local/firebird/bin' : (process.env.FIREBIRD_BIN || '/usr/local/firebird/bin')}/gstat`)} -h "$temp_dest" >> "$log" 2>&1 || fail 67 "Falha ao validar banco restaurado com gstat"`,
       `${shQuote(`${firebirdExecMode === 'host' || firebirdExecMode === 'direct' ? '/usr/local/firebird/bin' : (process.env.FIREBIRD_BIN || '/usr/local/firebird/bin')}/gfix`)} -shut -force 0 -user SYSDBA -password ${shQuote(process.env.FIREBIRD_PASSWORD || 'masterkey')} "$target_conn" >> "$log" 2>&1 || true`,
       'if [ -f "$target" ]; then cp -p "$target" "$current_backup" || fail 68 "Nao foi possivel criar copia de seguranca atual: $current_backup"; fi',

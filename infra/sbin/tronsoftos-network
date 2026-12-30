@@ -456,6 +456,18 @@ install_firebird_aliases() {
 
   local target="/usr/local/firebird/aliases.conf"
   [ -d /usr/local/firebird ] || fail "/usr/local/firebird nao encontrado"
+  if [ -x /usr/local/firebird/bin/firebird ]; then
+    # Firebird 5: databases.conf, preservando a definicao do banco de seguranca.
+    target="/usr/local/firebird/databases.conf"
+    local merged
+    merged="$(mktemp /usr/local/firebird/.databases.XXXXXX)"
+    printf 'security.db = $(dir_secDb)/security5.fdb\n{\n\tRemoteAccess = false\n\tDefaultDbCachePages = 256\n}\n\n' > "$merged"
+    cat "$source_file" >> "$merged"
+    chmod 0644 "$merged"
+    mv -f "$merged" "$target"
+    printf '{"ok":true,"target":"%s"}\n' "$(json_escape "$target")"
+    return
+  fi
   install -m 0644 "$source_file" "$target"
   if [ -d /opt/firebird ] && [ ! "$target" -ef /opt/firebird/aliases.conf ]; then
     install -m 0644 "$source_file" /opt/firebird/aliases.conf

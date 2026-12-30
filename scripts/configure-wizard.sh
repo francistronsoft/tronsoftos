@@ -547,7 +547,7 @@ if [ "$DEPLOYMENT_MODE" = "ha" ]; then
 fi
 
 FIREBIRD_MODE="host"
-echo "Firebird 2.5.9 sera instalado/usado no host Debian."
+echo "Firebird sera instalado/usado no host Debian (servidor novo: 5.0.4; existente: versao atual)."
 
 TRONFIRE_PANEL_PORT="8081"
 TRONSOFTOS_PORT="8080"
@@ -963,7 +963,7 @@ fi
 line
 echo "Proximos comandos sugeridos:"
 if [ "$FIREBIRD_MODE" = "host" ]; then
-  echo "sudo bash $APP_DIR/scripts/install-firebird25-host.sh"
+  echo "sudo bash $APP_DIR/scripts/install-firebird-host.sh"
 fi
 echo "cd $APP_DIR/apps/tronfire"
 if [ "$FIREBIRD_MODE" = "host" ]; then

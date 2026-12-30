@@ -1,3 +1,4 @@
+import { firebirdVersion } from './firebird-version.js';
 import 'dotenv/config';
 import cron from 'node-cron';
 import { backupValidationFailurePolicy } from './validation-failure-policy.js';
@@ -360,10 +361,11 @@ async function queryFirebirdSessions(db) {
     "  COALESCE(REPLACE(TRIM(MON$REMOTE_ADDRESS), '|', '/'), '') || '|' ||",
     "  COALESCE(REPLACE(TRIM(MON$REMOTE_PROCESS), '|', '/'), '') || '|' ||",
     "  COALESCE(CAST(MON$REMOTE_PID AS VARCHAR(20)), '') || '|' ||",
-    "  COALESCE(CAST(MON$TIMESTAMP AS VARCHAR(30)), '') || '|' ||",
+    "  COALESCE(CAST(CAST(MON$TIMESTAMP AS TIMESTAMP) AS VARCHAR(30)), '') || '|' ||",
     '  CAST(MON$STATE AS VARCHAR(10))',
     'FROM MON$ATTACHMENTS',
     'WHERE MON$ATTACHMENT_ID <> CURRENT_CONNECTION',
+    "  AND TRIM(MON$USER) NOT IN ('Cache Writer', 'Garbage Collector')",
     'ORDER BY MON$TIMESTAMP;',
     'COMMIT;',
     'QUIT;'
@@ -1552,7 +1554,7 @@ async function runBackup(db, reason = 'AUTO') {
       backupPath,
       backupSha256: sha,
       backupFinishedAt: new Date().toISOString(),
-      firebirdVersion: '2.5.9',
+      firebirdVersion: firebirdVersion(),
       productionPath: db.filePath,
       standbyPath: db.standbyPath || `/firebird/standby/${db.alias}_standby.fdb`,
       validation

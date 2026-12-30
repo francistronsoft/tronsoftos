@@ -946,7 +946,7 @@ function firebirdServiceCard(info) {
   const label = info.label || (info.mode === 'host' ? 'Servico Firebird no host' : 'Container Firebird geral');
   const name = info.mode === 'host' ? (info.service || 'firebird') : info.container;
   const warning = info.mode === 'host'
-    ? 'Estas acoes sao gerais e afetam o servico Firebird 2.5.9 instalado no host Debian.'
+    ? 'Estas acoes sao gerais e afetam o servico Firebird instalado no host Debian.'
     : 'Estas acoes sao gerais e afetam todos os bancos atendidos por este container Firebird.';
   const actions = currentUser?.role !== 'CONSULTA'
     ? `<div class="btn-list">
@@ -1628,7 +1628,7 @@ async function services() {
   const label = info.label || (info.mode === 'host' ? 'Servico Firebird no host' : 'Container Firebird geral');
   const name = info.mode === 'host' ? (info.service || 'firebird') : info.container;
   const warning = info.mode === 'host'
-    ? 'Estas acoes sao gerais e afetam o servico Firebird 2.5.9 instalado no host Debian.'
+    ? 'Estas acoes sao gerais e afetam o servico Firebird instalado no host Debian.'
     : 'Estas acoes sao gerais e afetam todos os bancos atendidos por este container Firebird.';
   const logsTitle = info.mode === 'host' ? 'Logs/status recentes do servico' : 'Logs recentes do container';
   const actions = currentUser?.role !== 'CONSULTA'

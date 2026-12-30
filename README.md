@@ -32,7 +32,10 @@ infra/
     tronsoftos-rclone-backup.* Timer/serviço para upload rclone no host
 scripts/
   firebird-rsync-sync.sh      Sincronização Firebird com rsync
+  install-firebird-host.sh    Mantem o Firebird instalado; em servidor novo, instala o 5.0.4 (docs/firebird5.md)
   install-firebird25-host.sh  Instala Firebird 2.5.9 no Debian/host
+  install-firebird5-host.sh   Instala Firebird 5 no Debian/host
+  migrate-firebird25-to-5.sh  Migra bancos do 2.5 para o 5, com ensaio e retorno
   manage-containers.sh        Operações para tronfire/troncomanda
   tronfire-catalog-export.sh  Exporta catálogo PostgreSQL do TronFire
   tronfire-catalog-import.sh  Importa catálogo PostgreSQL do TronFire no standby

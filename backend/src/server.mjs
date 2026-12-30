@@ -1,3 +1,4 @@
+import { firebirdVersion } from './firebird-version.mjs';
 import { resolveInstallerRegistryCredentials } from './installer-registry-credentials.mjs';
 import { googleDriveErrorDetails } from './google-drive-errors.mjs';
 import { publicQrWaiterSettings, renderQrWaiterUpdate } from './troncomanda-qr-waiter.mjs';
@@ -4108,7 +4109,9 @@ async function diagnostics() {
       detail: `FIREBIRD_EXEC_MODE=${expectedMode}`
     },
     fileCheck('Binario isql', '/usr/local/firebird/bin/isql'),
-    fileCheck('security2.fdb', '/opt/firebird/security2.fdb'),
+    firebirdVersion().startsWith('2.')
+      ? fileCheck('security2.fdb', '/opt/firebird/security2.fdb')
+      : fileCheck('security5.fdb', '/opt/firebird/security5.fdb'),
     fileCheck('Storage /firebird', '/firebird', 'dir'),
     fileCheck('Template Firebird', `${storageRoot}/firebird/templates/template.fdb`),
     fileCheck('Diretorio bancos', `${storageRoot}/firebird/data`, 'dir'),
@@ -5690,7 +5693,9 @@ async function centralDatabasePayload() {
     || '';
   return {
     engine: process.env.TRONSOFTOS_CENTRAL_DATABASE_ENGINE || tronfireEnv.FIREBIRD_ENGINE || 'Firebird',
-    version: process.env.TRONSOFTOS_CENTRAL_DATABASE_VERSION || tronfireEnv.FIREBIRD_VERSION || '2.5',
+    version: firebirdVersion().startsWith('2.')
+      ? process.env.TRONSOFTOS_CENTRAL_DATABASE_VERSION || tronfireEnv.FIREBIRD_VERSION || '2.5'
+      : firebirdVersion(),
     schemaVersion: versaoBanco,
     versaoBanco,
     versao_banco: versaoBanco,

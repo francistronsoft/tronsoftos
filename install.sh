@@ -443,7 +443,8 @@ if [ -f "$APP_DIR/apps/tronfire/docker/firebird25/FirebirdCS-2.5.9.27139-0.amd64
   fi
 fi
 STORAGE_ROOT=/opt/tronfire-storage bash "$APP_DIR/apps/tronfire/scripts/init-storage.sh"
-if [ -f "$APP_DIR/apps/tronfire/docker/firebird25/template.fdb" ]; then
+# O template do Firebird 5 e preparado por install-firebird5-host.sh.
+if [ "$(. "$APP_DIR/scripts/firebird-common.sh"; firebird_target_major)" = 2 ] && [ -f "$APP_DIR/apps/tronfire/docker/firebird25/template.fdb" ]; then
   cp "$APP_DIR/apps/tronfire/docker/firebird25/template.fdb" /opt/tronfire-storage/firebird/templates/template.fdb
 fi
 
@@ -501,7 +502,7 @@ cd "$APP_DIR/apps/tronfire"
 tronfire_firebird_exec_mode="$(env_value "$APP_DIR/apps/tronfire/.env" "FIREBIRD_EXEC_MODE" | tr -d "\"'" | tr '[:upper:]' '[:lower:]')"
 tronfire_firebird_exec_mode="${tronfire_firebird_exec_mode:-host}"
 if [ "$tronfire_firebird_exec_mode" = "host" ]; then
-  TRONSOFTOS_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/install-firebird25-host.sh"
+  TRONSOFTOS_APP_DIR="$APP_DIR" bash "$APP_DIR/scripts/install-firebird-host.sh"
 fi
 
 systemctl enable --now tronsoftos.service
