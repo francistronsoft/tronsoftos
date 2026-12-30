@@ -18,6 +18,7 @@ import { promisify } from 'node:util';
 import { createFirebirdMonitorGate, firebirdScriptClass } from './firebird-monitor-gate.mjs';
 import { activatePairingRuntime } from './pairing-runtime.mjs';
 import { normalizeDns, sameDns } from './network-dns.mjs';
+import { parsePingSummary, trafficBetween } from './network-metrics.mjs';
 import { isKdsPath, proxyKds } from './kds-proxy.mjs';
 import { isBiPath, proxyBi } from './bi-proxy.mjs';
 
@@ -5988,26 +5989,11 @@ function readInterfaceCounters(interfaceName = '') {
   };
 }
 
-function counterRate(after = {}, before = {}, key = '', seconds = 1) {
-  const delta = Number(after[key]) - Number(before[key]);
-  return Number.isFinite(delta) && delta >= 0 ? delta / Math.max(seconds, 0.001) : 0;
-}
-
-function parsePingSummary(stdout = '') {
-  const loss = stdout.match(/(\d+(?:[.,]\d+)?)%\s*packet loss/i);
-  const rtt = stdout.match(/(?:rtt|round-trip).*?=\s*([\d.]+)\/([\d.]+)\/([\d.]+)\/([\d.]+)/i);
-  return {
-    packetLossPercent: loss ? Number(loss[1].replace(',', '.')) : null,
-    latencyMs: rtt ? Number(rtt[2]) : null,
-    jitterMs: rtt ? Number(rtt[4]) : null
-  };
-}
-
 async function pingProbe(target = '') {
   const host = String(target || '').trim();
   if (!host || !(await commandExists('ping'))) return null;
   try {
-    const out = await run('ping', ['-c', '3', '-W', '2', host], { timeout: 8000, maxBuffer: 1024 * 64 });
+    const out = await run('ping', ['-c', '10', '-i', '0.2', '-W', '2', host], { timeout: 12_000, maxBuffer: 1024 * 64 });
     return { target: host, reachable: true, ...parsePingSummary(out.stdout) };
   } catch (err) {
     return { target: host, reachable: false, ...parsePingSummary(`${err.stdout || ''}\n${err.stderr || ''}`) };
@@ -6025,18 +6011,30 @@ async function dnsProbe(hostname = '') {
     ]);
     return { ok: true, dnsLatencyMs: Date.now() - startedAt };
   } catch {
-    return { ok: false, dnsLatencyMs: Date.now() - startedAt };
+    return { ok: false, dnsLatencyMs: null };
   }
 }
+
+let previousInterfaceCounters = null;
 
 async function centralNetworkMetricsPayload() {
   const collectedAt = new Date().toISOString();
   const network = await hostNetworkStatus().catch(() => ({}));
   const interfaceName = network.defaultInterface || network.interfaces?.find(item => item.name && item.name !== 'lo')?.name || null;
-  const before = readInterfaceCounters(interfaceName);
-  await delay(1000);
-  const after = readInterfaceCounters(interfaceName);
-  const sampleSeconds = 1;
+  const readCounters = () => {
+    const counters = readInterfaceCounters(interfaceName);
+    return counters && { ...counters, at: performance.now() };
+  };
+  let after = readCounters();
+  let traffic = trafficBetween(previousInterfaceCounters, after);
+  if (!traffic && after) {
+    // Primeiro envio depois de iniciar: amostra curta, identificada por sampleSeconds.
+    const before = after;
+    await delay(1000);
+    after = readCounters();
+    traffic = trafficBetween(before, after);
+  }
+  previousInterfaceCounters = after;
   const centralHost = (() => {
     try {
       return new URL(centralBaseUrl()).hostname;
@@ -6051,36 +6049,21 @@ async function centralNetworkMetricsPayload() {
     centralHost ? pingProbe(centralHost) : Promise.resolve(null),
     dnsProbe(centralHost || 'central.tronsoft.app.br')
   ]);
-  const rxBytesPerSecond = before && after ? counterRate(after, before, 'rxBytes', sampleSeconds) : null;
-  const txBytesPerSecond = before && after ? counterRate(after, before, 'txBytes', sampleSeconds) : null;
-  const rxErrorsPerSecond = before && after ? counterRate(after, before, 'rxErrors', sampleSeconds) : null;
-  const txErrorsPerSecond = before && after ? counterRate(after, before, 'txErrors', sampleSeconds) : null;
-  const rxDroppedPerSecond = before && after ? counterRate(after, before, 'rxDropped', sampleSeconds) : null;
-  const txDroppedPerSecond = before && after ? counterRate(after, before, 'txDropped', sampleSeconds) : null;
-  const linkSpeedMbps = after?.linkSpeedMbps || before?.linkSpeedMbps || null;
-  const linkUtilizationPercent = linkSpeedMbps && rxBytesPerSecond !== null && txBytesPerSecond !== null
-    ? Math.min(100, ((rxBytesPerSecond + txBytesPerSecond) * 8 / (linkSpeedMbps * 1_000_000)) * 100)
-    : null;
   return {
     collectedAt,
     interface: interfaceName,
     gateway: network.gateway || null,
     dnsServers: Array.isArray(network.dns) ? network.dns : [],
-    rxBytesPerSecond,
-    txBytesPerSecond,
-    latencyMs: internetProbe?.latencyMs ?? centralProbe?.latencyMs ?? null,
-    packetLossPercent: internetProbe?.packetLossPercent ?? centralProbe?.packetLossPercent ?? null,
-    jitterMs: internetProbe?.jitterMs ?? centralProbe?.jitterMs ?? null,
+    ...(traffic || {}),
+    latencyMs: internetProbe?.latencyMs ?? null,
+    packetLossPercent: internetProbe?.packetLossPercent ?? null,
+    jitterMs: internetProbe?.jitterMs ?? null,
     gatewayLatencyMs: gatewayProbe?.latencyMs ?? null,
     gatewayPacketLossPercent: gatewayProbe?.packetLossPercent ?? null,
     dnsLatencyMs: dnsResult?.dnsLatencyMs ?? null,
+    dnsOk: dnsResult?.ok ?? null,
     centralLatencyMs: centralProbe?.latencyMs ?? null,
-    linkSpeedMbps,
-    linkUtilizationPercent,
-    rxErrorsPerSecond,
-    txErrorsPerSecond,
-    rxDroppedPerSecond,
-    txDroppedPerSecond,
+    linkSpeedMbps: after?.linkSpeedMbps || null,
     gatewayReachable: gatewayProbe?.reachable ?? null,
     internetReachable: internetProbe?.reachable ?? null,
     centralReachable: centralProbe?.reachable ?? null
