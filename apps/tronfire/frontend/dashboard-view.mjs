@@ -1,5 +1,5 @@
 // Cartoes, avisos e graficos do dashboard do banco. Sem acesso a rede nem ao DOM.
-import { ageText, backupReading, databaseHref, escapeHtml, finiteNumber, gapReading, integerText, levelColor } from './database-view.mjs?v=0.1.161';
+import { ageText, backupReading, databaseHref, escapeHtml, finiteNumber, gapReading, integerText, levelColor } from './database-view.mjs?v=0.1.162';
 
 const GB = 1024 ** 3;
 const MB = 1024 ** 2;

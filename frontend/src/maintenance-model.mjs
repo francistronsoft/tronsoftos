@@ -1,5 +1,5 @@
 // Traduz o diagnóstico, o efeito de desligar e os eventos do servidor. Sem rede nem DOM.
-import { finiteNumber } from '../../apps/tronfire/frontend/database-view.mjs?v=0.1.161';
+import { finiteNumber } from '../../apps/tronfire/frontend/database-view.mjs?v=0.1.162';
 import { eventTexts as haTexts } from './ha-model.mjs';
 
 const rank = { ok: 0, unknown: 1, warning: 2, critical: 3 };
@@ -101,7 +101,11 @@ const texts = {
   FIREBIRD_HOST_START: ['ok', say('Firebird iniciado')],
   FIREBIRD_HOST_STOP: ['warning', say('Firebird parado pelo painel')],
   FIREBIRD_HOST_RESTART: ['warning', say('Firebird reiniciado pelo painel')],
-  FIREBIRD_HOST_SCRIPT_EXECUTED: ['info', say('Comando executado no Firebird')],
+  FIREBIRD_HOST_SCRIPT_EXECUTED: ['info', details => ({ backup: 'Backup do banco executado', sweep: 'Limpeza do banco (sweep) executada', validation: 'Validação do banco executada', restore: 'Restauração executada' })[details.operationClass] || 'Comando executado no Firebird'],
+  FIREBIRD_MONITOR_COMPLETED: ['warning', say('Uma verificação do Firebird falhou ou demorou demais')],
+  TRONSOFTOS_FRIENDLY_PORT_STARTED: ['info', details => `Acesso ao painel pela porta ${details.port || 80} iniciado`],
+  TRONSOFTOS_FRIENDLY_PORT_SKIPPED: ['warning', details => `Acesso ao painel pela porta ${details.port || 80} não abriu${details.reason ? `: ${details.reason}` : ''}`],
+  DRIVE_SETTINGS_UPDATED: ['warning', details => details.sambaEnabled ? `Pasta compartilhada na rede: ${details.shareName || ''}${details.sambaAuthMode === 'public' ? ' (sem senha)' : ''}` : 'Compartilhamento desligado'],
   FIREBIRD_HOST_SCRIPT_FAILED: ['warning', withReason('Um comando no Firebird falhou')],
   FIREBIRD_MONITOR_DEFERRED: ['info', say('Verificação do Firebird adiada: outra ainda estava rodando')],
   HOST_NETWORK_STATIC_CONFIGURED: ['warning', say('Rede do servidor alterada')],
@@ -119,6 +123,8 @@ export function eventRow(event) {
   const known = texts[event.type];
   const base = { id: event.id, at: event.createdAt, type: event.type, details };
   if (known) return { ...base, level: known[0], text: known[1](details) };
+  const update = /^TRONSOFTOS_UPDATE_UPDATE-([A-Z]+)(_FAILED|_TIMEOUT)?$/.exec(event.type || '');
+  if (update) return update[2] || Number(details.exitCode) > 0 ? { ...base, level: 'critical', text: withReason('A atualização do TronSystem falhou')(details) } : { ...base, level: 'ok', text: 'Atualização do TronSystem concluída' };
   const app = /^APP_([A-Z]+)(_FAILED)?$/.exec(event.type || '');
   if (app) {
     const name = details.app || details.name || 'Aplicativo';

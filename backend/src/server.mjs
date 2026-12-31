@@ -18,6 +18,8 @@ import { promisify } from 'node:util';
 import { createFirebirdMonitorGate, firebirdScriptClass } from './firebird-monitor-gate.mjs';
 import { createEventLog, isRoutineEvent } from './event-log.mjs';
 import { driveUploadStatus } from './drive-upload-status.mjs';
+import { assertUpdateBranch, createUpdateChecker, lastUpdate } from './update-check.mjs';
+import { assertStandbyFirst, currentUpdateStatus } from './update-order.mjs';
 import { standbyHold } from './standby-hold.mjs';
 import { haTimeline } from './ha-timeline.mjs';
 import { activatePairingRuntime } from './pairing-runtime.mjs';
@@ -66,6 +68,8 @@ const REMOTE_DASHBOARD_TIMEOUT_MS = 20_000;
 const DEFAULT_HA_SYNC_MODE = 'physical';
 const UPDATE_MAINTENANCE_TIMEOUT_MINUTES = 30;
 const UPDATE_ALLOWED_BRANCHES = new Set(['main', 'dev']);
+// So para maquina de teste: em cliente, trocar de branch pode trocar ate o Firebird.
+const UPDATE_BRANCH_SWITCH = process.env.TRONSOFTOS_ALLOW_BRANCH_SWITCH === 'true';
 const SESSION_COOKIE = 'tronsoftos_session';
 const SESSION_DURATION_SECONDS = 12 * 60 * 60;
 const LOGIN_WINDOW_MS = 10 * 60 * 1000;
@@ -265,6 +269,62 @@ function liveGitBuildInfo() {
   } catch {
     return {};
   }
+}
+
+const updateChecker = createUpdateChecker({
+  git: async args => (await run('git', ['-c', `safe.directory=${appRoot}`, '-C', appRoot, ...args], {
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    timeout: 60_000,
+    maxBuffer: 1024 * 1024
+  })).stdout
+});
+let updateCheckTimer = null;
+
+function updateJobRunning() {
+  return [...actionJobs.values()].some(job => job.app === 'tronsoftos' && String(job.action || '').startsWith('update-') && job.status === 'running');
+}
+
+function installedBranch() {
+  return buildInfo().branch;
+}
+
+async function checkUpdates() {
+  const branch = installedBranch();
+  if (!updateJobRunning()) await updateChecker.check(UPDATE_ALLOWED_BRANCHES.has(branch) ? branch : 'main');
+  return updatesStatus();
+}
+
+function updatesStatus() {
+  const build = buildInfo();
+  return {
+    build,
+    check: updateChecker.state(),
+    branches: UPDATE_BRANCH_SWITCH ? [...UPDATE_ALLOWED_BRANCHES] : [UPDATE_ALLOWED_BRANCHES.has(build.branch) ? build.branch : 'main'],
+    last: savedLastUpdate()
+  };
+}
+
+function savedLastUpdate() {
+  return lastUpdate(readJson(updateStatusPath, null), id => actionJobs.get(id)?.status === 'running');
+}
+
+// Confere o reserva na hora: a tela pode estar aberta ha minutos.
+async function assertUpdateOrder() {
+  const identity = nodeIdentity();
+  const { standbyHost } = publicHaSyncSettings();
+  if (identity.deploymentMode !== 'ha' || identity.nodeRole !== 'primary' || !standbyHost) return;
+  const [updates, health] = await Promise.all([checkUpdates(), remoteTronsoftosHealth(standbyHost)]);
+  assertStandbyFirst({ identity, standbyHost, health, targetBuild: updates.check.found?.buildNumber });
+}
+
+// Uma consulta leve a cada 6 horas; se falhar, tenta de novo em 30 minutos.
+function scheduleUpdateCheck(delayMs) {
+  if (updateCheckTimer) clearTimeout(updateCheckTimer);
+  updateCheckTimer = setTimeout(async () => {
+    const status = await checkUpdates().catch(() => null);
+    scheduleUpdateCheck(status?.check?.ok ? 6 * 60 * 60_000 : 30 * 60_000);
+  }, delayMs);
+  updateCheckTimer.unref?.();
 }
 
 function appendEvent(type, details = {}) {
@@ -2048,8 +2108,9 @@ function parseSambaSections(text) {
   return sections;
 }
 
+// Devolve null quando a configuracao nao pode ser lida.
 async function sambaShares(settings) {
-  if (process.platform === 'win32') return [];
+  if (process.platform === 'win32') return null;
   let content = '';
   try {
     const out = await run('testparm', ['-s', '/etc/samba/smb.conf'], { timeout: 10_000, maxBuffer: 1024 * 1024 });
@@ -2057,8 +2118,8 @@ async function sambaShares(settings) {
   } catch {
     try {
       content = fs.readFileSync('/etc/samba/smb.conf', 'utf8');
-    } catch {
-      return [];
+    } catch (err) {
+      return err.code === 'ENOENT' ? [] : null;
     }
   }
   return parseSambaSections(content)
@@ -2085,6 +2146,13 @@ async function sambaShares(settings) {
     .filter(share => share.managed && share.kind === 'tronsystem');
 }
 
+async function sambaServiceState() {
+  if (process.platform === 'win32') return null;
+  // is-active sai com erro quando parado, mas escreve o estado.
+  const out = await run('systemctl', ['is-active', 'smbd'], { timeout: 5_000 }).catch(err => err);
+  return ['active', 'inactive', 'failed', 'activating'].find(state => String(out.stdout || '').trim() === state) || null;
+}
+
 async function driveStatus() {
   const settings = publicDriveSettings();
   const mounts = await driveMounts();
@@ -2092,7 +2160,8 @@ async function driveStatus() {
     ? mounts.find(item => normalizeMountPath(item.target) === normalizeMountPath(settings.mountPath)) || null
     : null;
   const usage = settings.path ? await diskUsageForPath(settings.path) : null;
-  return { settings, mounts, selectedMount, usage, sambaShares: await sambaShares(settings) };
+  const [shares, service] = await Promise.all([sambaShares(settings), sambaServiceState()]);
+  return { settings, mounts, selectedMount, usage, sambaShares: shares || [], sharesRead: shares !== null, service, addresses: [primaryHostIp()].filter(Boolean) };
 }
 
 function safeDriveName(value, fallback) {
@@ -2148,7 +2217,25 @@ function privilegedDriveError(err, prefix) {
   return Object.assign(new Error(`${prefix}: ${message}`), { statusCode: 400, details: payload });
 }
 
+async function unpublishDrive() {
+  try {
+    await privilegedRun('/usr/local/sbin/tronsoftos-network', ['drive-samba-disable'], { timeout: 60_000, maxBuffer: 1024 * 1024 });
+  } catch (err) {
+    // Sem isto a tela diria "desligado" com a pasta ainda aberta na rede.
+    throw privilegedDriveError(err, 'A pasta continua na rede. Falha ao desligar');
+  }
+}
+
 async function writeDriveSettings(body) {
+  // Desligar nao depende do disco: ele pode ser justamente o que sumiu.
+  if (body.enabled === false) {
+    await unpublishDrive();
+    const settings = { ...publicDriveSettings(), enabled: false, sambaEnabled: false, updatedAt: new Date().toISOString() };
+    ensureStateDir();
+    fs.writeFileSync(driveSettingsPath, JSON.stringify(settings, null, 2));
+    appendEvent('DRIVE_SETTINGS_UPDATED', { path: settings.path, shareName: settings.shareName, enabled: false, sambaEnabled: false });
+    return driveStatus();
+  }
   const mounts = await driveMounts();
   if (!String(body.mountPath || '').trim()) {
     throw Object.assign(new Error('Selecione um disco para ativar o Drive.'), { statusCode: 400 });
@@ -2236,11 +2323,8 @@ async function writeDriveSettings(body) {
       if (secret) fs.rmSync(secret.tmpDir, { recursive: true, force: true });
     }
   } else {
-    const out = await privilegedRun('/usr/local/sbin/tronsoftos-network', ['drive-samba-disable'], {
-      timeout: 60_000,
-      maxBuffer: 1024 * 1024
-    }).catch(err => ({ stdout: JSON.stringify({ ok: false, error: err.message }) }));
-    samba = parseJsonLinesBestEffort(out.stdout).at(-1) || { ok: true };
+    await unpublishDrive();
+    samba = { ok: true };
   }
   ensureStateDir();
   fs.writeFileSync(driveSettingsPath, JSON.stringify(settings, null, 2));
@@ -2611,7 +2695,7 @@ async function containerStatus(names = []) {
         || '';
       const revision = labels['org.opencontainers.image.revision'] || labels.revision || '';
       return row
-        ? { name, status: row.State || 'unknown', detail: row.Status || '', image, imageTag, imageId, version, revision: revision ? String(revision).slice(0, 12) : '' }
+        ? { name, status: row.State || 'unknown', detail: row.Status || '', image, imageTag, imageId, version, revision: revision ? String(revision).slice(0, 12) : '', startedAt: inspect?.State?.Running ? inspect.State.StartedAt || '' : '' }
         : { name, status: 'missing', detail: 'container not found' };
     });
   } catch (err) {
@@ -5384,6 +5468,8 @@ function startStandbyKeepalived(action, body = {}) {
 function startTronsoftosUpdate(body = {}) {
   const branch = String(body.branch || 'main').trim();
   if (!UPDATE_ALLOWED_BRANCHES.has(branch)) throw new Error(`branch nao permitida para atualizacao pelo painel: ${branch}`);
+  if (updateJobRunning()) throw Object.assign(new Error('Ja existe uma atualizacao em andamento.'), { statusCode: 409 });
+  assertUpdateBranch(branch, installedBranch(), UPDATE_BRANCH_SWITCH);
   requireConfirmation(body, `ATUALIZAR ${branch.toUpperCase()}`);
   const identity = nodeIdentity();
   const settings = rawHaSyncSettings();
@@ -6172,7 +6258,8 @@ async function centralServicesPayload(payload = {}) {
             imageTag: container.imageTag || '',
             imageId: container.imageId || '',
             version: container.version || '',
-            revision: container.revision || ''
+            revision: container.revision || '',
+            startedAt: container.startedAt || ''
           }))
         : []
     })),
@@ -6458,7 +6545,8 @@ async function handleLogin(req, reply) {
 
 async function handleApi(req, reply, url) {
   if (req.method === 'GET' && url.pathname === '/health') {
-    return json(reply, 200, { ok: true, app: 'TronSoftOS', ...buildInfo(), node: nodeIdentity() });
+    const build = buildInfo();
+    return json(reply, 200, { ok: true, app: 'TronSoftOS', ...build, updateStatus: currentUpdateStatus(savedLastUpdate(), build.installedAt), node: nodeIdentity() });
   }
   if (req.method === 'POST' && url.pathname === '/api/auth/login') return handleLogin(req, reply);
   if (req.method === 'POST' && url.pathname === '/api/auth/logout') {
@@ -6551,9 +6639,15 @@ async function handleApi(req, reply, url) {
   }
   if (req.method === 'GET' && url.pathname === '/api/settings/smtp') return json(reply, 200, smtpSettings());
   if (req.method === 'PATCH' && url.pathname === '/api/settings/smtp') return json(reply, 200, writeSmtpSettings(await readBody(req)));
-  if (req.method === 'GET' && url.pathname === '/api/events') return json(reply, 200, { events: readEvents(Number(url.searchParams.get('limit') || 100)) });
+  if (req.method === 'GET' && url.pathname === '/api/events') return json(reply, 200, { events: eventLog.find(event => !isRoutineEvent(event.type, event.details), Number(url.searchParams.get('limit') || 100)) });
   if (req.method === 'GET' && url.pathname === '/api/maintenance') return json(reply, 200, await maintenanceStatus());
-  if (req.method === 'POST' && url.pathname === '/api/maintenance/update') return json(reply, 202, { ok: true, job: startTronsoftosUpdate(await readBody(req)) });
+  if (req.method === 'GET' && url.pathname === '/api/updates') return json(reply, 200, updatesStatus());
+  if (req.method === 'POST' && url.pathname === '/api/updates/check') return json(reply, 200, await checkUpdates());
+  if (req.method === 'POST' && url.pathname === '/api/maintenance/update') {
+    const body = await readBody(req);
+    await assertUpdateOrder();
+    return json(reply, 202, { ok: true, job: startTronsoftosUpdate(body) });
+  }
   if (req.method === 'POST' && url.pathname === '/api/maintenance/failover-block') return json(reply, 200, writeFailoverMaintenanceBlock(await readBody(req).catch(() => ({}))));
   if (req.method === 'POST' && url.pathname === '/api/maintenance/failover-clear') return json(reply, 200, clearFailoverMaintenanceBlock(await readBody(req).catch(() => ({}))));
   if (req.method === 'GET' && url.pathname === '/api/maintenance/failback') return json(reply, 200, await failbackStatus());
@@ -6677,6 +6771,7 @@ server.listen(port, '0.0.0.0', () => {
   startHaSyncScheduler();
   startHaFailoverWatchdog();
   startCentralAgent();
+  scheduleUpdateCheck(60_000 + Math.random() * 120_000);
   appendEvent('TRONSOFTOS_STARTED', { port, friendlyPort, friendlyPath });
   console.log(`TronSoftOS listening on 0.0.0.0:${port}`);
   if (friendlyServer) {

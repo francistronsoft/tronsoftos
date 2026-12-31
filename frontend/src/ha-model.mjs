@@ -1,6 +1,6 @@
 // Traduz o estado do HA para as perguntas do técnico: quem atende, o reserva está pronto e o que fazer.
 // Sem rede nem DOM. Leitura ausente (null) nunca vira "está tudo certo".
-import { ageText, finiteNumber } from '../../apps/tronfire/frontend/database-view.mjs?v=0.1.161';
+import { ageText, finiteNumber } from '../../apps/tronfire/frontend/database-view.mjs?v=0.1.162';
 
 const rank = { ok: 0, unknown: 1, warning: 2, critical: 3 };
 const criticalLagMinutes = 20;

@@ -36,5 +36,6 @@ test('suspensao aparece no principal e no reserva, mas so o principal reativa', 
 test('eventos viram frases e os desconhecidos continuam visiveis', () => {
   assert.equal(eventRow({ type: 'FIREBIRD_HOST_RESTART' }).text, 'Firebird reiniciado pelo painel');
   assert.deepEqual([eventRow({ type: 'APP_RESTART', details: { app: 'kds' } }).text, eventRow({ type: 'NOVO_TIPO' }).text], ['kds: reiniciado', 'novo tipo']);
+  assert.equal(eventRow({ type: 'TRONSOFTOS_UPDATE_UPDATE-MAIN', details: { exitCode: 1 } }).level, 'critical');
   assert.equal(filterEvents([{ type: 'LOGIN_OK' }, { type: 'X_FAILED', details: { error: 'sem rede' } }], { onlyProblems: true })[0].text, 'x failed: sem rede');
 });

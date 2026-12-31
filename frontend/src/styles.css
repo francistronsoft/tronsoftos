@@ -103,6 +103,9 @@ select {
 .hist-stats .text-muted { color: var(--hist-ink); }
 .hist-empty { display: grid; min-height: 190px; place-items: center; color: var(--hist-ink); font-size: 0.85rem; text-align: center; }
 .theme-dark .bg-red-50 { background-color: #3b1219 !important; }
+.theme-dark .bg-sky-50 { background-color: #0c2a3d !important; }
+.theme-dark .border-sky-200 { border-color: #155e85 !important; }
+.theme-dark .text-sky-800, .theme-dark .text-sky-700 { color: #7dd3fc !important; }
 .theme-dark .bg-amber-50 { background-color: #33240c !important; }
 .theme-dark .bg-green-50 { background-color: #0d2a1a !important; }
 .theme-dark .text-red-800, .theme-dark .text-red-700 { color: #fca5a5 !important; }

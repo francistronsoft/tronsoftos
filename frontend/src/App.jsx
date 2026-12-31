@@ -42,11 +42,13 @@ import {
 import {
   YAxis
 } from 'recharts';
-import { historyChart } from '../../apps/tronfire/frontend/dashboard-view.mjs?v=0.1.161';
+import { historyChart } from '../../apps/tronfire/frontend/dashboard-view.mjs?v=0.1.162';
 import { attentionList, hostCharts, hostReadings, mainCards } from './dashboard-model.mjs';
 import { glossary, haSummary, haTimeline, roleText } from './ha-model.mjs';
 import { filterEvents, healthSummary, holdReading, powerChecks } from './maintenance-model.mjs';
 import { driveSummary, filesBeyond, sizeText } from './drive-model.mjs';
+import { saveRisk, shareSummary } from './share-model.mjs';
+import { lastUpdateReading, updateAvailable, updateSummary } from './update-model.mjs';
 
 const navItems = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -638,11 +640,11 @@ function AppsView({ dashboard, onAction, actionPending, actionJob }) {
 
 function ActionTerminal({ job }) {
   const output = [job.stdout, job.stderr].filter(Boolean).join('\n').trim();
-  const statusText = job.status === 'running' ? 'Executando' : job.status === 'success' ? 'Concluido' : 'Falhou';
+  const statusText = job.status === 'running' ? 'Executando' : job.status === 'success' ? 'Concluído' : 'Falhou';
   const done = job.status === 'success';
   const failed = job.status === 'failed';
   return (
-    <Card title={`Execucao: ${job.app} ${job.action}`} icon={Terminal} action={<StatusPill value={job.status} />}>
+    <Card title={`Execução: ${job.app} ${job.action}`} icon={Terminal} action={<StatusPill value={job.status} />}>
       <div className="mb-3 flex flex-wrap items-center gap-3 text-xs text-slate-500">
         <span>{statusText}</span>
         <span className="font-mono">{job.command} {(job.args || []).join(' ')}</span>
@@ -651,12 +653,12 @@ function ActionTerminal({ job }) {
       </div>
       {done ? (
         <div className="mb-3 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-800">
-          Atualizacao concluida. O servico ja voltou; atualize a pagina para ver o build mais recente.
+          Concluído. Se você atualizou o TronSystem, recarregue a página para ver a versão nova.
         </div>
       ) : null}
       {failed ? (
         <div className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-          Atualizacao falhou. Verifique o log abaixo antes de tentar novamente.
+          Falhou. Leia o registro abaixo antes de tentar de novo.
         </div>
       ) : null}
       <pre className="max-h-80 overflow-auto rounded-md bg-slate-950 p-4 text-xs leading-relaxed text-slate-100">{output || 'Aguardando saida do comando...'}</pre>
@@ -667,7 +669,7 @@ function ActionTerminal({ job }) {
 
 function InlineTerminal({ job }) {
   const output = [job.stdout, job.stderr].filter(Boolean).join('\n').trim();
-  const statusText = job.status === 'running' ? 'Executando' : job.status === 'success' ? 'Concluido' : 'Falhou';
+  const statusText = job.status === 'running' ? 'Executando' : job.status === 'success' ? 'Concluído' : 'Falhou';
   return (
     <div className="mt-4">
       <div className="mb-2 flex flex-wrap items-center gap-3 text-xs text-slate-500">
@@ -1757,298 +1759,126 @@ function BackupsView({ dashboard, loading, onOpen }) {
 
 function DriveView() {
   const queryClient = useQueryClient();
-  const driveQuery = useQuery({ queryKey: ['drive-settings'], queryFn: () => api('/api/drive'), refetchInterval: 15000 });
-  const drive = driveQuery.data || {};
-  const settings = drive.settings || {};
-  const mounts = drive.mounts || [];
-  const sambaShares = drive.sambaShares || [];
-  const displayedSambaShares = sambaShares.length || !settings.path ? sambaShares : [{
-    name: settings.shareName || 'tronsystem-drive',
-    path: settings.path,
-    available: false,
-    authMode: settings.sambaAuthMode || 'protected',
-    validUsers: settings.sambaUsername || '',
-    managed: true,
-    kind: 'tronsystem'
-  }];
+  const driveQuery = useQuery({ queryKey: ['drive-settings'], queryFn: () => api('/api/drive'), refetchInterval: 15000, retry: 1 });
+  // Leitura antiga não pode parecer atual quando a consulta falha.
+  const drive = driveQuery.isError ? null : driveQuery.data || null;
+  const settings = drive?.settings || {};
+  const mounts = drive?.mounts || [];
+  const [tab, setTab] = useState('situation');
   const [form, setForm] = useState(null);
-  const [shareForms, setShareForms] = useState({});
+  const summary = shareSummary(drive);
   const values = form || {
-    enabled: settings.enabled || false,
     shareName: settings.shareName || 'tronsystem-drive',
     mountPath: settings.mountPath || '',
     directoryName: settings.directoryName || 'drive',
-    quotaGb: settings.quotaGb || 0,
-    sambaEnabled: settings.sambaEnabled !== false,
     sambaAuthMode: settings.sambaAuthMode || 'protected',
     sambaUsername: settings.sambaUsername || 'tronsystem',
     sambaPassword: ''
   };
-  const selectedMount = mounts.find(item => item.target === values.mountPath) || drive.selectedMount || null;
   const setValue = (key, value) => setForm(previous => ({ ...(previous || values), [key]: value }));
-  const setShareValue = (name, key, value) => setShareForms(previous => ({ ...previous, [name]: { ...(previous[name] || {}), [key]: value } }));
   const saveMutation = useMutation({
-    mutationFn: payload => fetch('/api/drive', {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload)
-    }).then(async response => {
-      if (!response.ok) throw new Error((await response.json()).error || `HTTP ${response.status}`);
-      return response.json();
-    }),
-    onSuccess: data => {
-      setShareForms({});
-      setForm({
-        enabled: data.settings.enabled,
-        shareName: data.settings.shareName,
-        mountPath: data.settings.mountPath,
-        directoryName: data.settings.directoryName,
-        quotaGb: data.settings.quotaGb,
-        sambaEnabled: data.settings.sambaEnabled,
-        sambaAuthMode: data.settings.sambaAuthMode || 'protected',
-        sambaUsername: data.settings.sambaUsername || 'tronsystem',
-        sambaPassword: ''
-      });
+    mutationFn: payload => postApi('/api/drive', payload, 'PATCH'),
+    onSuccess: () => {
+      setForm(null);
+      setTab('situation');
       queryClient.invalidateQueries({ queryKey: ['drive-settings'] });
       queryClient.invalidateQueries({ queryKey: ['events'] });
     }
   });
-  const saveShareSettings = share => {
-    const shareForm = shareForms[share.name] || {};
-    saveMutation.mutate({
-      ...values,
-      quotaGb: shareForm.quotaGb ?? settings.quotaGb ?? 0,
-      sambaPassword: shareForm.sambaPassword || '',
-      sambaEnabled: settings.sambaEnabled,
-      sambaAuthMode: settings.sambaAuthMode || share.authMode || 'protected',
-      sambaUsername: settings.sambaUsername || share.validUsers || values.sambaUsername,
-      keepSambaPassword: !shareForm.sambaPassword
-    });
-  };
-  const projectedPath = values.mountPath ? `${values.mountPath.replace(/\/+$/, '')}/${values.directoryName || 'drive'}`.replace('//', '/') : '-';
-  const percent = selectedMount?.percentUsed ?? 0;
+  const save = () => saveMutation.mutate({ ...values, enabled: true, sambaEnabled: true, quotaGb: settings.quotaGb || 0, keepSambaPassword: !values.sambaPassword });
+  const mount = mounts.find(item => item.target === values.mountPath) || null;
+  const risk = saveRisk(settings, values, summary.published);
+  const canKeepPassword = Boolean(settings.updatedAt) && settings.sambaAuthMode === 'protected' && settings.sambaUsername === values.sambaUsername;
+  const missing = !values.mountPath ? 'Escolha o disco.'
+    : values.sambaAuthMode === 'protected' && !values.sambaPassword && !canKeepPassword ? 'Crie uma senha para o usuário da pasta.'
+      : values.sambaPassword && values.sambaPassword.length < 8 ? 'A senha precisa ter pelo menos 8 caracteres.' : '';
+  if (driveQuery.isPending) return <Notice level="unknown">Lendo o compartilhamento deste servidor...</Notice>;
 
   return (
     <div className="space-y-5">
-      <div className="grid gap-4 md:grid-cols-3">
-        <Stat label="Compartilhamento" value={settings.enabled ? 'Ativo' : 'Desativado'} detail={settings.path || 'Nenhuma pasta configurada'} icon={HardDrive} tone={settings.enabled ? 'green' : 'slate'} />
-        <Stat label="Discos encontrados" value={mounts.length} detail="pontos de montagem disponiveis" icon={Server} tone="sky" />
-        <Stat label="Livre selecionado" value={selectedMount ? formatBytes(selectedMount.free) : '-'} detail={selectedMount ? `${formatBytes(selectedMount.total)} total` : 'selecione um disco'} icon={Gauge} tone={selectedMount?.free > 20 * 1024 * 1024 * 1024 ? 'green' : 'amber'} />
-      </div>
+      <StatusHeadline headline={summary.headline} />
+      {driveQuery.isError ? <Notice level="unknown">{driveQuery.error.message}</Notice> : null}
+      {saveMutation.isError ? <Notice level="critical">{saveMutation.error.message}</Notice> : null}
+      <SubTabs items={[{ id: 'situation', label: 'Situação', icon: Activity }, { id: 'settings', label: 'Configurar', icon: Settings }]} active={tab} onChange={setTab} />
 
-      <Card title="Configurar compartilhamento" icon={HardDrive} action={<StatusPill value={settings.enabled ? 'online' : 'config'} />}>
-        <div className="grid gap-5 xl:grid-cols-[1fr_0.9fr]">
-          <div className="space-y-3">
-            <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-              Prefira um HD ou particao dedicada para arquivos compartilhados. Evite misturar esses arquivos com banco de dados, backups do Firebird ou sistema.
-            </div>
-            <div className="grid gap-3">
-              {driveQuery.isLoading ? (
-                <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-4 text-sm text-slate-500">Carregando discos...</div>
-              ) : null}
-              {!driveQuery.isLoading && mounts.length === 0 ? (
-                <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-4 text-sm text-slate-500">Nenhuma unidade foi carregada. Tente salvar para ver o erro detalhado do servidor.</div>
-              ) : null}
-              {mounts.map(mount => {
-                const selected = mount.target === values.mountPath;
-                return (
-                  <button
-                    key={`${mount.source}-${mount.target}`}
-                    type="button"
-                    onClick={() => setValue('mountPath', mount.target)}
-                    className={`w-full rounded-md border p-3 text-left transition ${selected ? 'border-sky-400 bg-sky-50 ring-2 ring-sky-100' : 'border-slate-200 bg-white hover:border-slate-300'}`}
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div>
-                        <div className="flex items-center gap-2 text-sm font-semibold text-slate-950">
-                          <HardDrive className="h-4 w-4 text-slate-500" />
-                          {mount.target}
-                        </div>
-                        <div className="mt-1 text-xs text-slate-500">{mount.source || 'origem nao identificada'} · {mount.fstype || 'fs'}</div>
-                      </div>
-                      <div className="text-right text-sm font-medium text-slate-950">{formatBytes(mount.free)} livre</div>
-                    </div>
-                    <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-200">
-                      <div
-                        className={`h-full rounded-full ${mount.percentUsed >= 85 ? 'bg-red-500' : mount.percentUsed >= 70 ? 'bg-amber-500' : 'bg-green-500'}`}
-                        style={{ width: `${Math.min(100, Math.max(0, mount.percentUsed || 0))}%` }}
-                      />
-                    </div>
-                    <div className="mt-2 flex flex-wrap justify-between gap-2 text-xs text-slate-500">
-                      <span>{formatBytes(mount.used)} usado de {formatBytes(mount.total)}</span>
-                      <span>{mount.percentUsed ?? 0}% em uso</span>
-                    </div>
-                    {mount.warning ? <div className="mt-2 text-xs text-amber-700">{mount.warning}</div> : null}
-                  </button>
-                );
-              })}
-            </div>
+      {tab === 'situation' ? (
+        <>
+          <div className="grid gap-4 md:grid-cols-3">
+            <Answer question="A pasta está na rede?" level={summary.published ? 'ok' : summary.published === null ? 'unknown' : 'info'} value={summary.published ? 'Sim' : summary.published === null ? 'Sem leitura' : 'Não'} detail={summary.configured ? settings.path : 'Nenhuma pasta configurada'} />
+            <Answer question="Quem pode abrir?" level={!summary.published ? 'unknown' : summary.open ? 'warning' : 'ok'} value={!summary.published ? '-' : summary.open ? 'Qualquer pessoa na rede' : 'Só com usuário e senha'} detail={summary.published && !summary.open ? `Usuário ${settings.sambaUsername}` : ''} />
+            <Answer question="Quanto espaço resta?" level={summary.space.level} value={summary.space.text} detail={summary.space.detail} />
           </div>
-
-          <form
-            className="space-y-4 rounded-md border border-slate-200 bg-slate-50 p-4"
-            onSubmit={event => {
-              event.preventDefault();
-              saveMutation.mutate({ ...values, keepSambaPassword: !values.sambaPassword });
-            }}
-          >
-            <ToggleSwitch
-              label="Ativar compartilhamento"
-              description="Salva a pasta escolhida para uso como compartilhamento local."
-              icon={HardDrive}
-              checked={values.enabled}
-              onChange={value => setValue('enabled', value)}
-              disabled={saveMutation.isPending}
-            />
-            <label className="block">
-              <span className="text-xs font-medium uppercase text-slate-500">Unidade/disco</span>
-              <select
-                value={values.mountPath}
-                onChange={event => setValue('mountPath', event.target.value)}
-                disabled={saveMutation.isPending || mounts.length === 0}
-                className="mt-1 w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100 disabled:opacity-50"
-              >
-                <option value="">Selecione a unidade</option>
-                {mounts.map(mount => (
-                  <option key={`${mount.source}-${mount.target}`} value={mount.target}>
-                    {mount.target} - {formatBytes(mount.free)} livre de {formatBytes(mount.total)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <Field label="Nome do compartilhamento" value={values.shareName} onChange={value => setValue('shareName', value)} placeholder="tronsystem-drive" />
-            <Field label="Pasta no disco" value={values.directoryName} onChange={value => setValue('directoryName', value)} placeholder="drive" />
-            <Field label="Cota em GB" type="number" value={values.quotaGb} onChange={value => setValue('quotaGb', value)} placeholder="0 sem cota" />
-            <ToggleSwitch
-              label="Publicar via Samba"
-              description="Publica a pasta na rede local para acesso por IP do servidor."
-              icon={Network}
-              checked={values.sambaEnabled}
-              onChange={value => setValue('sambaEnabled', value)}
-              disabled={saveMutation.isPending}
-            />
-            {values.sambaEnabled ? (
-              <div className="rounded-md border border-slate-200 bg-white p-3">
-                <div className="text-xs font-medium uppercase text-slate-500">Modo de acesso</div>
-                <div className="mt-2 grid gap-2 sm:grid-cols-2">
-                  {[
-                    { id: 'protected', label: 'Protegido', detail: 'Exige usuario e senha.' },
-                    { id: 'public', label: 'Publico', detail: 'Permite acesso convidado.' }
-                  ].map(option => (
-                    <button
-                      key={option.id}
-                      type="button"
-                      onClick={() => setValue('sambaAuthMode', option.id)}
-                      className={`rounded-md border px-3 py-2 text-left text-sm transition ${values.sambaAuthMode === option.id ? 'border-slate-950 bg-slate-950 text-white' : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'}`}
-                    >
-                      <div className="font-medium">{option.label}</div>
-                      <div className={`mt-0.5 text-xs ${values.sambaAuthMode === option.id ? 'text-slate-300' : 'text-slate-500'}`}>{option.detail}</div>
-                    </button>
-                  ))}
-                </div>
-                {values.sambaAuthMode !== 'public' ? (
-                  <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                    <Field label="Usuario Samba" value={values.sambaUsername} onChange={value => setValue('sambaUsername', value)} placeholder="tronsystem" autoComplete="username" />
-                    <Field label="Senha Samba" type="password" value={values.sambaPassword} onChange={value => setValue('sambaPassword', value)} placeholder={settings.sambaUsername ? 'manter senha atual' : 'minimo 8 caracteres'} autoComplete="new-password" />
-                  </div>
-                ) : null}
+          <ProblemList problems={summary.problems} onFollow={action => setTab(action.tab)} />
+          {summary.published ? (
+            <Card title="Como abrir em um computador com Windows" icon={Network}>
+              {summary.addresses.length ? (
+                <ol className="list-decimal space-y-2 pl-5 text-sm text-slate-700">
+                  <li>Aperte <b>Windows + R</b>.</li>
+                  <li>Digite {summary.addresses.map(address => <code key={address} className="mx-1 break-all rounded border border-slate-200 bg-slate-50 px-2 py-0.5 font-semibold text-slate-950">{address}</code>)} e aperte Enter.</li>
+                  {summary.open ? <li>A pasta abre sem pedir senha.</li> : <li>Informe o usuário <b>{settings.sambaUsername}</b> e a senha criada em "Configurar".</li>}
+                </ol>
+              ) : <Notice level="unknown">Não consegui ler o endereço deste servidor na rede.</Notice>}
+              <p className="mt-3 text-sm text-slate-500">Se não abrir, confira se o computador está na mesma rede do servidor.</p>
+            </Card>
+          ) : null}
+          {!summary.configured && !summary.published ? <button type="button" onClick={() => setTab('settings')} className="rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800">Compartilhar uma pasta</button> : null}
+          {drive?.sambaShares.some(share => share.name !== settings.shareName) ? (
+            <Card title="Outras pastas deste servidor na rede" icon={HardDrive}>
+              <ul className="space-y-2 text-sm text-slate-700">{drive.sambaShares.filter(share => share.name !== settings.shareName).map(share => <li key={share.name} className="break-all"><b>{share.name}</b> em {share.path || 'caminho não informado'} ({share.authMode === 'public' ? 'sem senha' : 'com senha'})</li>)}</ul>
+            </Card>
+          ) : null}
+        </>
+      ) : (
+        <>
+          <Card title="1. Em qual disco?" icon={HardDrive}>
+            <div className="grid gap-3 md:grid-cols-2">
+              {mounts.map(item => (
+                <button key={item.target} type="button" aria-pressed={values.mountPath === item.target} onClick={() => setValue('mountPath', item.target)} className={`rounded-md border p-3 text-left text-sm ${values.mountPath === item.target ? 'border-sky-400 bg-sky-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
+                  <span className="block break-all font-semibold text-slate-950">{item.target}</span>
+                  <span className="block text-slate-500">{sizeText(item.free)} livres de {sizeText(item.total)}</span>
+                  <span className={`mt-1 block text-xs font-medium ${item.warning ? 'text-amber-700' : 'text-green-700'}`}>{item.warning ? 'Também guarda o sistema, o banco ou os backups' : 'Separado do sistema'}</span>
+                </button>
+              ))}
+            </div>
+            {!mounts.length ? <Notice level="unknown">Nenhum disco encontrado neste servidor.</Notice> : null}
+            {mount?.warning ? <div className="mt-3"><Notice level="warning">Se os arquivos encherem este disco, o Firebird e os backups também param. Prefira um HD só para os arquivos. O TronSystem não limita o tamanho da pasta.</Notice></div> : null}
+          </Card>
+          <Card title="2. Qual pasta?" icon={Database}>
+            <div className="grid gap-3 md:grid-cols-2">
+              <Field label="Nome que aparece na rede" value={values.shareName} onChange={value => setValue('shareName', value)} />
+              <Field label="Pasta dentro do disco" value={values.directoryName} onChange={value => setValue('directoryName', value)} />
+            </div>
+            <p className="mt-2 text-xs text-slate-500">Use letras, números, hífen e sublinhado, sem espaços.</p>
+          </Card>
+          <Card title="3. Quem pode abrir?" icon={ShieldCheck}>
+            <div className="grid gap-3 md:grid-cols-2">
+              {[['protected', 'Com senha', 'Recomendado. Só abre quem tiver o usuário e a senha.'], ['public', 'Sem senha', 'Qualquer computador da rede lê, altera e apaga.']].map(([id, label, detail]) => (
+                <button key={id} type="button" aria-pressed={values.sambaAuthMode === id} onClick={() => setValue('sambaAuthMode', id)} className={`rounded-md border p-3 text-left text-sm ${values.sambaAuthMode === id ? 'border-sky-400 bg-sky-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`}>
+                  <span className="block font-semibold text-slate-950">{label}</span><span className="block text-slate-500">{detail}</span>
+                </button>
+              ))}
+            </div>
+            {values.sambaAuthMode === 'protected' ? (
+              <div className="mt-3 grid gap-3 md:grid-cols-2">
+                <Field label="Usuário" value={values.sambaUsername} onChange={value => setValue('sambaUsername', value)} autoComplete="off" />
+                <Field label={canKeepPassword ? 'Nova senha (vazio mantém a atual)' : 'Senha (mínimo de 8 caracteres)'} type="password" value={values.sambaPassword} onChange={value => setValue('sambaPassword', value)} autoComplete="new-password" />
               </div>
             ) : null}
-            <div className="rounded-md border border-slate-200 bg-white px-3 py-2 text-sm">
-              <div className="text-xs font-medium uppercase text-slate-500">Caminho previsto</div>
-              <div className="mt-1 break-all font-medium text-slate-950">{projectedPath}</div>
-            </div>
-            {selectedMount ? (
-              <div className="rounded-md border border-slate-200 bg-white px-3 py-2 text-sm text-slate-600">
-                Disco selecionado com {formatBytes(selectedMount.free)} livres. Uso atual: {percent}%.
-              </div>
-            ) : null}
-            <button disabled={saveMutation.isPending} className="inline-flex items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50">
-              <Save className="h-4 w-4" />
-              Salvar compartilhamento
-            </button>
-            {saveMutation.isSuccess ? <div className="rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700">Configuracao salva.</div> : null}
-            {saveMutation.isError ? <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{saveMutation.error.message}</div> : null}
-          </form>
-        </div>
-      </Card>
-
-      <Card title="Pastas TronSystem no Samba" icon={Network} action={<StatusPill value={displayedSambaShares.some(share => share.available) ? 'online' : 'disabled'} />}>
-        {displayedSambaShares.length === 0 ? (
-          <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-4 text-sm text-slate-500">Nenhuma pasta do TronSystem publicada no Samba.</div>
-        ) : (
-          <div className="grid gap-3">
-            {displayedSambaShares.map(share => {
-              const isDriveShare = share.managed && share.name === settings.shareName;
-              const status = share.available ? (share.authMode === 'public' ? 'Publico' : 'Protegido') : 'Indisponivel';
-              const shareForm = shareForms[share.name] || {};
-              const quotaGb = shareForm.quotaGb ?? settings.quotaGb ?? 0;
-              return (
-                <div key={`${share.name}-${share.path}`} className="rounded-md border border-slate-200 bg-white p-3">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <div className="font-semibold text-slate-950">{share.name}</div>
-                        <span className="rounded-md bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-700">TronSystem</span>
-                        <span className={`rounded-md px-2 py-0.5 text-xs font-medium ${share.available ? 'bg-green-50 text-green-700' : 'bg-slate-100 text-slate-500'}`}>{status}</span>
-                      </div>
-                      <div className="mt-1 break-all text-sm text-slate-500">{share.path || 'sem caminho definido'}</div>
-                      <div className="mt-1 text-xs text-slate-500">Cota: {Number(settings.quotaGb || 0) > 0 ? `${settings.quotaGb} GB` : 'sem cota'}</div>
-                      {share.validUsers ? <div className="mt-1 text-xs text-slate-500">Usuarios: {share.validUsers}</div> : null}
-                    </div>
-                    {isDriveShare ? (
-                      <div className="min-w-[220px]">
-                        <ToggleSwitch
-                          label={settings.sambaEnabled ? 'Publicado via Samba' : 'Publicar via Samba'}
-                          description={settings.sambaEnabled ? 'Desative para remover da rede.' : 'Ative para exibir na rede.'}
-                          icon={Network}
-                          checked={settings.sambaEnabled}
-                          onChange={value => saveMutation.mutate({ ...values, sambaEnabled: value, keepSambaPassword: true })}
-                          disabled={saveMutation.isPending}
-                        />
-                      </div>
-                    ) : null}
-                  </div>
-                  {isDriveShare ? (
-                    <div className="mt-3 grid gap-3 border-t border-slate-100 pt-3 md:grid-cols-[minmax(140px,0.5fr)_minmax(180px,0.7fr)_auto]">
-                      <Field
-                        label="Alterar cota em GB"
-                        type="number"
-                        value={quotaGb}
-                        onChange={value => setShareValue(share.name, 'quotaGb', value)}
-                        placeholder="0 sem cota"
-                      />
-                      {settings.sambaAuthMode !== 'public' ? (
-                        <Field
-                          label="Alterar senha Samba"
-                          type="password"
-                          value={shareForm.sambaPassword || ''}
-                          onChange={value => setShareValue(share.name, 'sambaPassword', value)}
-                          placeholder="nova senha"
-                          autoComplete="new-password"
-                        />
-                      ) : (
-                        <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-500">Senha indisponivel no modo publico.</div>
-                      )}
-                      <div className="flex items-end">
-                        <button
-                          type="button"
-                          disabled={saveMutation.isPending}
-                          onClick={() => saveShareSettings(share)}
-                          className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-                        >
-                          <Save className="h-4 w-4" />
-                          Salvar ajustes
-                        </button>
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </Card>
+          </Card>
+          <Card title="4. Publicar" icon={Save}>
+            <p className="mb-3 text-sm text-slate-600">Quem estiver com um arquivo aberto na pasta é desconectado por alguns segundos. O banco e os aplicativos não são afetados.</p>
+            {risk ? <div className="mb-3"><Notice level="warning">{risk.text}</Notice></div> : null}
+            {missing ? <Notice level="info">{missing}</Notice> : risk ? <ConfirmAction key={risk.word} label="Salvar e publicar" icon={Save} confirmation={risk.word} tone="amber" disabled={saveMutation.isPending} onConfirm={save} />
+              : <button type="button" disabled={saveMutation.isPending} onClick={save} className="inline-flex items-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"><Save className="h-4 w-4" />{saveMutation.isPending ? 'Salvando...' : 'Salvar e publicar'}</button>}
+          </Card>
+          {summary.published !== false || settings.enabled ? (
+            <Card title="Desligar o compartilhamento" icon={Power}>
+              <p className="mb-3 text-sm text-slate-600">A pasta sai da rede na hora. Os arquivos continuam no servidor{settings.path ? `, em ${settings.path}` : ''}.</p>
+              <ConfirmAction label="Desligar" icon={Power} confirmation="DESLIGAR" tone="red" disabled={saveMutation.isPending} onConfirm={() => saveMutation.mutate({ enabled: false })} />
+            </Card>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }
@@ -2139,129 +1969,124 @@ function CloudflareView({ dashboard }) {
   );
 }
 
+function useUpdates() {
+  return useQuery({ queryKey: ['updates'], queryFn: () => api('/api/updates'), refetchInterval: 60_000, retry: 1 });
+}
+
 function UpdatesView({ dashboard }) {
   const queryClient = useQueryClient();
-  const [jobId, setJobId] = useState(null);
-  const [targetBranch, setTargetBranch] = useState('main');
+  const updatesQuery = useUpdates();
+  const updates = updatesQuery.isError ? null : updatesQuery.data || null;
+  const databaseQuery = useQuery({ queryKey: ['dashboard-database'], queryFn: () => api('/api/dashboard/database'), refetchInterval: 30_000, retry: 1 });
+  const [startedJobId, setStartedJobId] = useState(null);
+  const branches = updates?.branches || ['main'];
+  const currentBranch = branches.includes(updates?.build?.branch) ? updates.build.branch : branches[0];
+  const [chosenBranch, setChosenBranch] = useState(null);
+  const branch = chosenBranch || currentBranch;
+  const cluster = dashboard.cluster || {};
+  const isHa = cluster.mode === 'ha';
+  const block = cluster.failover?.maintenanceBlock || {};
+  const summary = updateSummary({ updates, cluster, database: databaseQuery.isError ? null : databaseQuery.data || null });
+  const checkMutation = useMutation({ mutationFn: () => postApi('/api/updates/check'), onSuccess: data => queryClient.setQueryData(['updates'], data) });
   const updateMutation = useMutation({
     mutationFn: payload => postApi('/api/maintenance/update', payload),
     onSuccess: data => {
-      setJobId(data.job?.id || null);
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['events'] });
+      setStartedJobId(data.job?.id || null);
+      queryClient.invalidateQueries({ queryKey: ['updates'] });
     }
   });
+  // Quem abrir a tela no meio de uma atualização também acompanha.
+  const jobId = startedJobId || (summary.running ? summary.last.id : null);
   const jobQuery = useQuery({
     queryKey: ['update-job', jobId],
     queryFn: () => api(`/api/actions/${jobId}`),
     enabled: !!jobId,
-    refetchInterval: query => query.state.data?.status === 'running' ? 1200 : false
+    refetchInterval: query => !query.state.data || query.state.data.status === 'running' ? 1500 : false
   });
-  const build = dashboard.build || dashboard.cluster?.build || {};
-  const role = dashboard.cluster?.nodeRole || dashboard.cluster?.identity?.nodeRole || '-';
-  const mode = dashboard.cluster?.mode || '-';
-  const isHaMode = mode === 'ha';
-  const standbyHost = dashboard.cluster?.sync?.standbyHost || '';
-  const maintenanceBlock = dashboard.cluster?.failover?.maintenanceBlock || {};
-  const busy = updateMutation.isPending || jobQuery.data?.status === 'running';
-  const lastUpdateStatus = jobQuery.data?.status;
-  const branchLabel = targetBranch === 'main' ? 'main' : 'dev';
-  const branchConfirmation = `ATUALIZAR ${branchLabel.toUpperCase()}`;
+  const job = jobQuery.data;
   useEffect(() => {
-    if (lastUpdateStatus && lastUpdateStatus !== 'running') {
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['events'] });
-    }
-  }, [lastUpdateStatus, queryClient]);
+    if (!job || job.status === 'running') return;
+    for (const key of ['dashboard', 'updates', 'events']) queryClient.invalidateQueries({ queryKey: [key] });
+  }, [job?.status, queryClient]);
+  const busy = updateMutation.isPending || summary.running || job?.status === 'running';
+  const last = lastUpdateReading(summary.last);
+  const checkedAt = updates?.check?.checkedAt;
+  if (updatesQuery.isPending) return <Notice level="unknown">Lendo a versão deste servidor...</Notice>;
+
   return (
     <div className="space-y-5">
-      <div className="grid gap-4 lg:grid-cols-4">
-        <Stat label="Versao atual" value={build.version || '-'} detail={build.buildNumber ? `Build ${build.buildNumber} • ${build.commit || 'commit desconhecido'}` : 'build nao informado'} icon={GitBranch} tone="slate" />
-        <Stat label="Branch atual" value={build.branch || '-'} detail={build.generatedAt ? `detectado ${formatDateTime(build.generatedAt)}` : build.installedAt ? `instalado ${formatDateTime(build.installedAt)}` : 'instalacao nao informada'} icon={GitBranch} tone="sky" />
-        <Stat label="Papel local" value={role} detail={mode} icon={ShieldCheck} tone={role === 'primary' ? 'green' : 'sky'} />
-        <Stat label={isHaMode ? 'Standby HA' : 'Modo HA'} value={isHaMode ? (standbyHost || '-') : 'desativado'} detail={isHaMode ? (standbyHost ? 'sera bloqueado ao atualizar primary' : 'nao configurado') : 'servidor solo'} icon={Server} tone={isHaMode && standbyHost ? 'green' : 'slate'} />
+      <StatusHeadline headline={summary.headline} />
+      {updatesQuery.isError ? <Notice level="unknown">{updatesQuery.error.message}</Notice> : null}
+      <div className="grid gap-4 md:grid-cols-3">
+        <Answer question="Versão instalada" level={summary.installed ? 'ok' : 'unknown'} value={summary.installed || 'Sem leitura'} detail={updates?.build?.installedAt ? `Desde ${formatDateTime(updates.build.installedAt)}` : ''} />
+        <Answer question="Versão publicada" level={!summary.target ? 'unknown' : summary.available ? 'info' : 'ok'} value={summary.target || 'Sem leitura'} detail={checkedAt ? `Verificada em ${formatDateTime(checkedAt)}` : 'Ainda não verificada'} />
+        <Answer question="Última atualização" level={last?.level || 'unknown'} value={last?.text || 'Sem registro'} detail={summary.last?.finishedAt || summary.last?.startedAt ? formatDateTime(summary.last.finishedAt || summary.last.startedAt) : ''} />
       </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" disabled={checkMutation.isPending || busy} onClick={() => checkMutation.mutate()} className="inline-flex items-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"><RefreshCw className="h-4 w-4" />{checkMutation.isPending ? 'Verificando...' : 'Verificar agora'}</button>
+        <span className="text-sm text-slate-500">O TronSystem verifica sozinho a cada 6 horas. Nada é instalado sem você confirmar.</span>
+      </div>
+      {checkMutation.isError ? <Notice level="critical">{checkMutation.error.message}</Notice> : null}
+      {updates?.check?.error ? <Notice level="unknown">{updates.check.error} Isso não afeta o funcionamento do servidor.</Notice> : null}
+      {block.active ? <Notice level={block.expired ? 'critical' : 'info'}>{block.expired ? 'A pausa da troca automática passou do prazo. O reserva não assume sozinho: confira em Cluster HA.' : 'A troca automática está pausada durante a manutenção.'}</Notice> : null}
+      {job ? <ActionTerminal job={job} /> : null}
+      {job?.status === 'success' ? <button type="button" onClick={() => window.location.reload()} className="rounded-md bg-slate-950 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800">Recarregar o painel na versão nova</button> : null}
 
-      {jobQuery.data ? <ActionTerminal job={jobQuery.data} /> : null}
-
-      <div className="grid gap-5 xl:grid-cols-2">
-        <Card title="Atualizar TronSoftOS" icon={RefreshCw} action={<StatusPill value={busy ? 'running' : lastUpdateStatus || branchLabel} />}>
-          <div className="space-y-3 text-sm text-slate-700">
-            <label className="block">
-              <span className="text-xs font-medium uppercase text-slate-500">Branch para atualizar</span>
-              <select
-                value={targetBranch}
-                onChange={event => setTargetBranch(event.target.value)}
-                disabled={busy}
-                className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100 disabled:bg-slate-50 disabled:text-slate-500"
-              >
-                <option value="main">main - estavel</option>
-                <option value="dev">dev - testes</option>
-              </select>
-            </label>
-            <div className={`rounded-md border px-3 py-2 ${isHaMode ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-sky-200 bg-sky-50 text-sky-800'}`}>
-              {isHaMode
-                ? 'Em HA, atualize primeiro o standby. Ao atualizar o primary, o TronSoftOS bloqueia a promocao automatica no standby por manutencao planejada e libera novamente ao concluir.'
-                : 'Servidor solo: a atualizacao sera feita somente neste host, sem bloqueio ou reativacao de failover.'}
+      {summary.available && !busy && summary.blocks.length ? (
+        <Card title="Como liberar a atualização deste servidor" icon={AlertTriangle}>
+          <div className="space-y-4">{summary.blocks.map(item => (
+            <div key={item.id} className="text-sm text-slate-700">
+              <p className="font-semibold text-slate-950">{item.title[0].toUpperCase() + item.title.slice(1)}</p>
+              <ol className="mt-1 list-decimal space-y-1 pl-5">{item.steps.map(step => <li key={step}>{step}</li>)}</ol>
+              {item.why ? <p className="mt-2 text-slate-500">{item.why}</p> : null}
             </div>
-            <ol className="space-y-2">
-              {(isHaMode ? [
-                'Entrar em manutencao local',
-                'Bloquear promocao automatica no standby quando este no for primary',
-                `Baixar e aplicar a branch ${branchLabel}`,
-                'Executar install.sh e migrations do TronFire',
-                'Liberar o standby e reiniciar o servico TronSoftOS'
-              ] : [
-                `Baixar e aplicar a branch ${branchLabel}`,
-                'Executar install.sh e migrations do TronFire',
-                'Reiniciar o servico TronSoftOS'
-              ]).map(item => (
-                <li key={item} className="flex items-center gap-2"><span className="status-dot bg-slate-300" />{item}</li>
-              ))}
-            </ol>
-            <ConfirmAction
-              label={`Atualizar para ${branchLabel}`}
-              icon={RefreshCw}
-              confirmation={branchConfirmation}
-              tone="amber"
-              disabled={busy}
-              onConfirm={({ confirmation }) => updateMutation.mutate({ confirmation, branch: targetBranch, timeoutMinutes: 30 })}
-            />
-            {updateMutation.isError ? <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{updateMutation.error.message}</div> : null}
-          </div>
+          ))}</div>
         </Card>
-        {isHaMode ? <Card title="Trava de failover" icon={ShieldCheck} action={<StatusPill value={maintenanceBlock.active ? (maintenanceBlock.expired ? 'critical' : 'warning') : 'disabled'} />}>
-          <div className="grid gap-3 text-sm">
-            {[
-              ['Status', maintenanceBlock.active ? 'ativo' : 'inativo'],
-              ['Motivo', maintenanceBlock.reason || '-'],
-              ['Inicio', maintenanceBlock.startedAt ? formatDateTime(maintenanceBlock.startedAt) : '-'],
-              ['Limite', maintenanceBlock.expiresAt ? formatDateTime(maintenanceBlock.expiresAt) : '-'],
-              ['Restante', maintenanceBlock.active && maintenanceBlock.remainingSeconds !== null ? `${maintenanceBlock.remainingSeconds}s` : '-']
-            ].map(([label, value]) => (
-              <div key={label} className="flex items-center justify-between gap-4 border-b border-slate-100 pb-2">
-                <span className="text-slate-500">{label}</span>
-                <span className="text-right font-medium text-slate-950">{value}</span>
-              </div>
-            ))}
-          </div>
-          <div className="mt-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
-            Se o prazo vencer, o standby continua sem promover automaticamente e gera alerta critico para decisao manual do tecnico.
-          </div>
-        </Card> : null}
-      </div>
-      {isHaMode ? <Card title="Ordem recomendada em HA" icon={Database}>
-        <div className="grid gap-3 text-sm text-slate-700 md:grid-cols-2">
-          <div className="rounded-md border border-slate-200 bg-white p-3">
-            <div className="font-semibold text-slate-950">1. Standby</div>
-            <div>Atualize o standby primeiro e confirme que voltou online na mesma branch/build.</div>
-          </div>
-          <div className="rounded-md border border-slate-200 bg-white p-3">
-            <div className="font-semibold text-slate-950">2. Primary</div>
-            <div>Atualize o primary depois. O standby recebe trava temporaria de failover durante a manutencao.</div>
-          </div>
+      ) : null}
+      {summary.available && !busy ? (
+        <div className="grid gap-5 xl:grid-cols-2">
+          <Card title="O que muda" icon={BookOpen}>
+            {summary.notes.length ? (
+              <div className="space-y-4">{summary.notes.map(note => (
+                <div key={note.version}>
+                  <div className="text-sm font-semibold text-slate-950">{note.version}{note.date ? <span className="ml-2 font-normal text-slate-500">{note.date.split('-').reverse().join('/')}</span> : null}</div>
+                  <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-slate-700">{note.items.map(item => <li key={item}>{item}</li>)}</ul>
+                </div>
+              ))}</div>
+            ) : <p className="text-sm text-slate-500">Correções internas, sem mudança descrita.</p>}
+          </Card>
+          <Card title="Atualizar este servidor" icon={RefreshCw}>
+            <h3 className="mb-2 text-sm font-semibold text-slate-950">Antes de começar</h3>
+            <ul className="mb-4 grid gap-2 text-sm text-slate-700">{summary.checks.map(item => <Check key={item.id} state={item.state}>{item.text}</Check>)}</ul>
+            <h3 className="mb-2 text-sm font-semibold text-slate-950">O que acontece</h3>
+            <ul className="mb-4 list-disc space-y-1 pl-5 text-sm text-slate-700">
+              <li>Leva alguns minutos e precisa de internet.</li>
+              <li>O painel sai do ar por alguns segundos no fim.</li>
+              <li>O Firebird já instalado não é reiniciado.</li>
+              <li>A configuração é guardada antes, em uma cópia de segurança.</li>
+              {isHa ? <li>{cluster.nodeRole === 'primary' ? 'O reserva fica impedido de assumir enquanto o principal atualiza.' : 'O principal continua atendendo a loja.'}</li> : null}
+            </ul>
+            {branches.length > 1 ? (
+              <label className="mb-3 block text-sm text-slate-700">Branch (servidor de teste)
+                <select value={branch} onChange={event => setChosenBranch(event.target.value)} className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-sm">{branches.map(item => <option key={item} value={item}>{item}</option>)}</select>
+              </label>
+            ) : null}
+            {summary.blocked ? <Notice level="warning"><b>Atualização bloqueada.</b> Motivo: {summary.blocks.map(item => item.title).join(' e ')}. Veja no topo da tela como liberar.</Notice>
+              : <ConfirmAction label={`Atualizar para a ${summary.target}`} icon={RefreshCw} confirmation={`ATUALIZAR ${branch.toUpperCase()}`} tone="amber" disabled={busy} onConfirm={({ confirmation }) => updateMutation.mutate({ confirmation, branch, timeoutMinutes: 30 })} />}
+          </Card>
         </div>
-      </Card> : null}
+      ) : null}
+      {updateMutation.isError ? <Notice level="critical">{updateMutation.error.message}</Notice> : null}
+      {['failed', 'interrupted'].includes(summary.last?.status) && !busy ? (
+        <Card title="O que fazer com a atualização que não terminou" icon={AlertTriangle}>
+          <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-700">
+            <li>Confira na tela Dashboard se o Firebird e os aplicativos estão funcionando.</li>
+            <li>Veja a internet do servidor e o espaço em disco, que são as causas mais comuns.</li>
+            <li>Tente de novo com a casa fechada. Se falhar outra vez, avise o suporte.</li>
+          </ol>
+          {summary.last.message ? <p className="mt-3 break-words text-xs text-slate-500">Detalhe técnico: {summary.last.message}</p> : null}
+        </Card>
+      ) : null}
     </div>
   );
 }
@@ -3264,6 +3089,8 @@ function AuthenticatedApp({ user, onLogout }) {
   }, [actionJobQuery.data?.status, queryClient]);
   const dashboard = dashboardQuery.data || fallbackDashboard;
   const appActionPending = actionMutation.isPending || actionJobQuery.data?.status === 'running';
+  const updatesQuery = useUpdates();
+  const updateReady = updateAvailable(updatesQuery.data);
   const activeItem = useMemo(() => navItems.find(item => item.id === active) || navItems[0], [active]);
   const haMaintenance = dashboard.cluster?.maintenance;
   const haMaintenanceActive = dashboard.cluster?.mode === 'ha' && haMaintenance?.active === true;
@@ -3362,6 +3189,7 @@ function AuthenticatedApp({ user, onLogout }) {
               <button key={item.id} type="button" aria-current={selected ? 'page' : undefined} onClick={() => openDestination({ view: item.id })} className={`flex w-full items-center gap-3 rounded-md px-3 py-2 text-left text-sm ${selected ? 'bg-white text-slate-950' : 'text-slate-300 hover:bg-white/10 hover:text-white'}`}>
                 <Icon className="h-4 w-4" />
                 {item.label}
+                {item.id === 'updates' && updateReady ? <span className="ml-auto rounded-full bg-sky-500 px-2 py-0.5 text-[11px] font-semibold text-white">Nova</span> : null}
               </button>
             );
           })}
@@ -3389,7 +3217,7 @@ function AuthenticatedApp({ user, onLogout }) {
           </div>
           </div>
           <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-            {dashboardQuery.isError ? <StatusPill value="offline" /> : <StatusPill value="online" />}
+            {dashboardQuery.isError ? <StatusPill value="offline" /> : <span className="hidden sm:inline-flex"><StatusPill value="online" /></span>}
             <span className="hidden sm:inline-flex"><StatusPill value={dashboard.cluster.nodeRole} /></span>
             <button
               type="button"

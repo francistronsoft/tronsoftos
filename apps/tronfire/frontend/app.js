@@ -1,8 +1,8 @@
 import {
   ageText, backupReading, databaseHref, databaseTabs, databaseVerdict, finiteNumber, gapReading, integerText,
   levelColor, machineName, parseDatabaseRoute, programName, serverTimeText, transactionsPanel
-} from './database-view.mjs?v=0.1.161';
-import { attentionItems, attentionPanel, chartsFor, dashboardCards, historyChart, latestReadings } from './dashboard-view.mjs?v=0.1.161';
+} from './database-view.mjs?v=0.1.162';
+import { attentionItems, attentionPanel, chartsFor, dashboardCards, historyChart, latestReadings } from './dashboard-view.mjs?v=0.1.162';
 
 const tronsoftosProxyBase = window.location.pathname.startsWith('/tronfire') ? '/tronfire' : '';
 const tronsoftosEmbedded = new URLSearchParams(window.location.search).get('embed') === '1';

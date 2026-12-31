@@ -1,0 +1,9 @@
+[
+  { "version": "0.1.162", "date": "2026-12-31", "items": ["Atualizações avisa quando há versão nova e mostra o que muda", "Com H.A., o principal só atualiza depois do reserva, e o servidor também confere", "Compartilhamento refeito: diz se a pasta está na rede e como abrir no Windows", "Desligar o compartilhamento agora tira a pasta da rede de verdade", "Eventos sem as verificações de rotina antigas"] },
+  { "version": "0.1.161", "date": "2026-12-31", "items": ["Cluster HA, Google Drive e Manutenção dizem o que está errado e o que fazer", "Correção: pausar a troca automática agora impede mesmo o reserva de assumir", "O gráfico de gravação em disco deixou de mostrar sempre zero"] },
+  { "version": "0.1.160", "date": "2026-12-31", "items": ["Página própria para cada banco, mostrando quem segura o gap", "Dashboards novos, com gráficos de 24 horas, 7 e 30 dias", "Menu disponível em telas menores", "Registro de eventos com limite de tamanho"] },
+  { "version": "0.1.159", "date": "2026-12-30", "items": ["Medição mais confiável de tráfego, perda de pacotes e DNS"] },
+  { "version": "0.1.158", "date": "2026-12-29", "items": ["O alerta de memória se encerra sozinho e mostra desde quando começou"] },
+  { "version": "0.1.157", "date": "2026-12-28", "items": ["A Central passa a listar os endereços do Cloudflare"] },
+  { "version": "0.1.156", "date": "2026-12-18", "items": ["Correções no envio e na limpeza dos backups do Google Drive"] }
+]

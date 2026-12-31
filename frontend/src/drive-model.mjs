@@ -1,6 +1,6 @@
 // Responde: os backups estão chegando ao Drive, há espaço e por quanto tempo ficam guardados.
 // Sem rede nem DOM. Leitura ausente nunca vira "está tudo certo".
-import { ageText, finiteNumber } from '../../apps/tronfire/frontend/database-view.mjs?v=0.1.161';
+import { ageText, finiteNumber } from '../../apps/tronfire/frontend/database-view.mjs?v=0.1.162';
 
 const rank = { ok: 0, info: 0, unknown: 1, warning: 2, critical: 3 };
 const day = 86_400_000;
