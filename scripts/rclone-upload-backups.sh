@@ -88,6 +88,9 @@ for log in upload retention trash-retention; do
   if [ "$(stat -c %s "$LOG_DIR/$log.log" 2>/dev/null || echo 0)" -gt 20971520 ]; then
     mv -f -- "$LOG_DIR/$log.log" "$LOG_DIR/$log.log.1"
   fi
+  # O rclone roda como root; o painel precisa ler o registro para explicar a falha.
+  [ -e "$LOG_DIR/$log.log" ] || (umask 027; : > "$LOG_DIR/$log.log")
+  chown -h --reference="$LOG_DIR" "$LOG_DIR/$log.log" 2>/dev/null || true
 done
 fix_rclone_config_permissions
 case "${RCLONE_REMOTE_RETENTION_DAYS:-3}" in
