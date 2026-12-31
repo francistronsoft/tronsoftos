@@ -1,3 +1,9 @@
+import {
+  ageText, backupReading, databaseHref, databaseTabs, databaseVerdict, finiteNumber, gapReading, integerText,
+  levelColor, machineName, parseDatabaseRoute, programName, serverTimeText, transactionsPanel
+} from './database-view.mjs?v=0.1.160';
+import { attentionItems, attentionPanel, chartsFor, dashboardCards, historyChart, latestReadings } from './dashboard-view.mjs?v=0.1.160';
+
 const tronsoftosProxyBase = window.location.pathname.startsWith('/tronfire') ? '/tronfire' : '';
 const tronsoftosEmbedded = new URLSearchParams(window.location.search).get('embed') === '1';
 
@@ -68,6 +74,7 @@ const appPage = document.getElementById('appPage');
 const content = document.getElementById('content');
 let currentUser = null;
 let activeDatabaseConnectionsTimer = null;
+let currentDatabasePage = null;
 
 function applyTheme(theme) {
   const mode = theme === 'dark' ? 'dark' : 'light';
@@ -101,7 +108,7 @@ function showApp(user) {
 }
 function showLogin() { currentUser = null; appPage.classList.add('hidden'); loginPage.classList.remove('hidden'); }
 
-function appDialog({ title, message, confirmText = 'Confirmar', cancelText = 'Cancelar', variant = 'primary', showCancel = true }) {
+function appDialog({ title, message, confirmText = 'Confirmar', cancelText = 'Cancelar', variant = 'primary', showCancel = true, requireText = '' }) {
   return new Promise(resolve => {
     const backdrop = document.createElement('div');
     backdrop.className = 'app-dialog-backdrop';
@@ -109,6 +116,7 @@ function appDialog({ title, message, confirmText = 'Confirmar', cancelText = 'Ca
       <div class="card-header"><h3 class="card-title">${escapeHtml(title)}</h3></div>
       <div class="card-body">
         <div class="app-dialog-body">${escapeHtml(message)}</div>
+        ${requireText ? `<label class="form-label mt-3">Para confirmar, digite <strong>${escapeHtml(requireText)}</strong><input class="form-control mt-1" data-dialog-text autocomplete="off"></label>` : ''}
       </div>
       <div class="card-footer d-flex justify-content-end gap-2">
         ${showCancel ? `<button class="btn btn-outline-secondary" data-dialog-cancel>${escapeHtml(cancelText)}</button>` : ''}
@@ -120,13 +128,19 @@ function appDialog({ title, message, confirmText = 'Confirmar', cancelText = 'Ca
       backdrop.remove();
       resolve(value);
     };
-    backdrop.querySelector('[data-dialog-confirm]').onclick = () => close(true);
+    const confirmButton = backdrop.querySelector('[data-dialog-confirm]');
+    const typed = backdrop.querySelector('[data-dialog-text]');
+    if (typed) {
+      confirmButton.disabled = true;
+      typed.oninput = () => { confirmButton.disabled = typed.value.trim().toLowerCase() !== requireText.toLowerCase(); };
+    }
+    confirmButton.onclick = () => close(true);
     backdrop.querySelector('[data-dialog-cancel]')?.addEventListener('click', () => close(false));
     backdrop.addEventListener('keydown', event => {
       if (event.key === 'Escape') close(false);
     });
     backdrop.tabIndex = -1;
-    backdrop.focus();
+    (typed || backdrop).focus();
   });
 }
 
@@ -182,14 +196,6 @@ function operationBadge(db) {
   return `<span class="badge bg-warning text-dark" title="${escapeHtml(db.operationMessage || '')}">${escapeHtml(label)}</span>`;
 }
 
-function databaseStatusView(db, diagnostic) {
-  if (diagnostic?.ok === false) return { text: 'Erro/offline', className: 'danger', title: diagnostic.error || 'Falha ao consultar o banco' };
-  if (diagnostic?.ok) return { text: 'Conexao OK', className: 'success', title: 'Consulta via isql respondeu; use gfix -online se o ERP ficar limitado por shutdown/maintenance' };
-  if (db.status === 'ONLINE') return { text: 'Conexao OK', className: 'success', title: 'Ultima validacao respondeu; use gfix -online se precisar forcar o modo online do Firebird' };
-  if (db.status === 'ERROR') return { text: 'Erro/offline', className: 'danger', title: 'Ultima validacao encontrou erro' };
-  return { text: db.status || 'UNKNOWN', className: 'secondary', title: 'Status ainda nao validado' };
-}
-
 function haOperationWarning(haStatus) {
   if (haStatus?.deploymentMode !== 'ha' || haStatus?.nodeRole !== 'primary') return '';
   return `<div class="alert alert-warning mb-3">
@@ -205,27 +211,6 @@ function num(value) {
 function formatInteger(value) {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed.toLocaleString('pt-BR') : '-';
-}
-
-function transactionHealthPanel(health) {
-  if (!health) return '';
-  const gap = Number.isFinite(Number(health.nextTransaction)) && Number.isFinite(Number(health.oldestTransaction))
-    ? Number(health.nextTransaction) - Number(health.oldestTransaction)
-    : null;
-  return `
-    <div class="col-12">
-      <div class="border rounded p-3">
-        <div class="subheader mb-2">Transacoes Firebird</div>
-        <div class="row g-3">
-          <div class="col-sm-6 col-lg-2"><div class="text-muted small">Oldest transaction</div><div class="h3 mb-0">${formatInteger(health.oldestTransaction)}</div></div>
-          <div class="col-sm-6 col-lg-2"><div class="text-muted small">Oldest active</div><div class="h3 mb-0">${formatInteger(health.oldestActive)}</div></div>
-          <div class="col-sm-6 col-lg-2"><div class="text-muted small">Oldest snapshot</div><div class="h3 mb-0">${formatInteger(health.oldestSnapshot)}</div></div>
-          <div class="col-sm-6 col-lg-2"><div class="text-muted small">Next transaction</div><div class="h3 mb-0">${formatInteger(health.nextTransaction)}</div></div>
-          <div class="col-sm-6 col-lg-2"><div class="text-muted small">Gap OIT/Next</div><div class="h3 mb-0">${formatInteger(gap)}</div></div>
-          <div class="col-sm-6 col-lg-2"><div class="text-muted small">Sweep interval</div><div class="h3 mb-0">${formatInteger(health.sweepInterval)}</div></div>
-        </div>
-      </div>
-    </div>`;
 }
 
 function formatBytes(value) {
@@ -358,15 +343,7 @@ function formatDuration(seconds) {
   return `${minutes}m`;
 }
 
-function metricLatest(metrics, scope, target) {
-  return (metrics?.latest || []).find(m => m.scope === scope && m.target === target) || {};
-}
 
-function metricSeries(metrics, scope, target, field) {
-  return (metrics?.series || [])
-    .filter(m => m.scope === scope && m.target === target && m[field] !== null && m[field] !== undefined)
-    .map(m => ({ t: new Date(m.createdAt).getTime(), v: num(m[field]) }));
-}
 
 function percentColorClass(value) {
   const current = num(value);
@@ -387,22 +364,6 @@ function arcPath(cx, cy, r, startAngle, endAngle) {
   return `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} A ${r} ${r} 0 ${largeArc} 0 ${end.x.toFixed(1)} ${end.y.toFixed(1)}`;
 }
 
-function gaugeChart(value, label) {
-  const current = Math.max(0, Math.min(num(value), 100));
-  const angle = -120 + (current / 100) * 240;
-  const needle = polar(110, 112, 58, angle);
-  return `<svg class="zbx-gauge" viewBox="0 0 220 150" role="img" aria-label="${escapeHtml(label)} ${current.toFixed(1)}%">
-    <path class="track" d="${arcPath(110, 112, 78, -120, 120)}"></path>
-    <path class="ok" d="${arcPath(110, 112, 78, -120, 60)}"></path>
-    <path class="warn" d="${arcPath(110, 112, 78, 60, 96)}"></path>
-    <path class="crit" d="${arcPath(110, 112, 78, 96, 120)}"></path>
-    <line class="needle" x1="110" y1="112" x2="${needle.x.toFixed(1)}" y2="${needle.y.toFixed(1)}"></line>
-    <circle class="center" cx="110" cy="112" r="7"></circle>
-    <text x="48" y="132">0%</text>
-    <text x="150" y="132">100%</text>
-    <text class="gauge-number" x="110" y="92" text-anchor="middle">${current.toFixed(1)}%</text>
-  </svg>`;
-}
 
 function lineChart(points, suffix = '', options = {}) {
   if (!points.length) {
@@ -448,22 +409,7 @@ function lineChart(points, suffix = '', options = {}) {
   </svg>`;
 }
 
-function zabbixMetricCard(title, value, subtitle, chart) {
-  return `<div class="col-md-6 col-xl-3 metric-panel"><div class="card zbx-panel"><div class="card-body">
-    <div class="zbx-title">${escapeHtml(title)}</div>
-    ${chart}
-    <div class="zbx-value mt-1">${escapeHtml(value)}</div>
-    <div class="zbx-subtitle">${escapeHtml(subtitle || '')}</div>
-  </div></div></div>`;
-}
 
-function zabbixGraphCard(title, subtitle, chart, columns = 'col-lg-6') {
-  return `<div class="${columns}"><div class="card zbx-panel"><div class="card-body">
-    <div class="zbx-title">${escapeHtml(title)}</div>
-    ${chart}
-    <div class="zbx-subtitle mt-2">${escapeHtml(subtitle || '')}</div>
-  </div></div></div>`;
-}
 
 function latestPerContainer(metrics) {
   return (metrics?.latest || [])
@@ -514,162 +460,83 @@ function alertDetailsText(alert) {
   return parts.join(' | ');
 }
 
-function dashboardAlertShortcut(alerts) {
-  const active = alerts || [];
-  const first = active.slice(0, 3);
-  return `<div class="card zbx-panel alert-shortcut h-100"><div class="card-body">
-    <div class="d-flex align-items-start justify-content-between gap-3">
-      <div>
-        <div class="zbx-title mb-1">Alertas ativos</div>
-        <div class="alert-shortcut-count">${active.length}</div>
-        <div class="zbx-subtitle">Clique para investigar ocorrencias.</div>
-      </div>
-      <a class="alert-shortcut-icon text-decoration-none" href="#alerts" title="Ver alertas">!</a>
-    </div>
-    <div class="mt-3 alert-list">
-      ${first.length ? first.map(a => `<div class="border-top py-2">
-        <span class="badge bg-${alertSeverityClass(a.severity)} me-2">${escapeHtml(a.severity)}</span>${escapeHtml(a.message)}
-      </div>`).join('') : '<div class="text-muted border-top pt-2">Nenhum alerta ativo.</div>'}
-    </div>
-    <a class="btn btn-sm btn-outline-primary mt-3" href="#alerts">Ver detalhes</a>
-  </div></div>`;
-}
 
-function dashboardIndexCards(databases = [], indexHealthItems = []) {
-  const healthById = new Map(indexHealthItems.map(item => [item.databaseId, item]));
-  const healthByAlias = new Map(indexHealthItems.map(item => [item.databaseAlias, item]));
-  const rows = databases.map(db => {
-    const health = healthById.get(db.id) || healthByAlias.get(db.alias) || null;
-    const severity = String(health?.severity || '').toUpperCase();
-    const className = health?.error ? 'danger' : severity === 'CRITICAL' ? 'danger' : severity === 'WARNING' ? 'warning' : health ? 'success' : 'secondary';
-    const active = health ? formatInteger(health.activeIndexes) : '-';
-    const total = health ? formatInteger(health.totalIndexes) : '-';
-    const inactive = health ? formatInteger(health.inactiveIndexes ?? health.total) : '-';
-    const commonActive = health ? `${formatInteger(health.activeUserIndexes)}/${formatInteger(health.userIndexes)}` : '-';
-    const detail = health?.error
-      ? health.error
-      : health
-        ? `${inactive} inativo(s), indices comuns ${commonActive}`
-        : 'Sem leitura de indices ainda';
-    return `<div class="col-sm-6 col-xl-3"><div class="card summary-card h-100"><div class="card-body">
-      <div class="d-flex align-items-start justify-content-between gap-2">
-        <div class="min-w-0">
-          <div class="subheader text-truncate">${escapeHtml(db.alias || db.name)}</div>
-          <div class="h1 mb-0 text-${className === 'danger' ? 'danger' : className === 'warning' ? 'warning' : 'reset'}">${active}/${total}</div>
-        </div>
-        <span class="badge bg-${className}">${escapeHtml(health ? (severity || 'OK') : 'SEM LEITURA')}</span>
-      </div>
-      <div class="text-muted small mt-2">${escapeHtml(detail)}</div>
-    </div></div></div>`;
+
+const dashboardRanges = [['day', '24 horas'], ['week', '7 dias'], ['month', '30 dias']];
+
+function paintDashboardCharts(history, db, latest) {
+  const board = document.getElementById('dashboardCharts');
+  if (!board) return;
+  const charts = chartsFor(history, Boolean(db));
+  board.innerHTML = charts.map((chart, index) => `<div class="${index === charts.length - 1 && index % 2 === 0 ? 'col-12' : 'col-xl-6'}"><div class="card h-100"><div class="card-body">
+    <div class="hist-head"><h3 class="card-title mb-0">${escapeHtml(chart.title)}</h3>${chart.tab ? `<a class="small" href="${escapeHtml(databaseHref(db.id, chart.tab))}">Ver detalhes</a>` : ''}</div>
+    <div data-dashboard-chart="${index}"></div>
+    ${chart.bars && history.backupFailures ? `<div class="small text-danger mt-1">${history.backupFailures} backup(s) com falha no período</div>` : ''}
+  </div></div></div>`).join('');
+  board.querySelectorAll('[data-dashboard-chart]').forEach(node => {
+    node.innerHTML = historyChart(charts[Number(node.dataset.dashboardChart)], history, Math.max(300, Math.round(node.clientWidth)) || 520, latest);
   });
-  return `<div class="row row-cards zbx-board mb-3">${rows.length ? rows.join('') : '<div class="col-12"><div class="alert alert-info mb-0">Nenhum banco cadastrado para leitura de indices.</div></div>'}</div>`;
 }
 
 async function dashboard() {
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
-  const range = ['day', 'week', 'month'].includes(params.get('range')) ? params.get('range') : 'day';
-  const data = await api(`/api/dashboard?range=${range}`);
-  const prod = data.databases.find(d => d.isPrimary);
-  const metrics = data.metrics || { latest: [], series: [] };
-  const firebirdTarget = (metrics.latest || []).find(m => m.scope === 'FIREBIRD' && m.target === 'firebird_host')?.target
-    || (metrics.latest || []).find(m => m.scope === 'FIREBIRD')?.target
-    || 'tronfire_firebird25';
-  const firebird = metricLatest(metrics, 'FIREBIRD', firebirdTarget);
-  const dataDisk = metricLatest(metrics, 'SERVER', '/firebird/data');
-  const backupDisk = metricLatest(metrics, 'SERVER', '/firebird/backups');
-  const uptime = metricLatest(metrics, 'SERVER', 'firebird_uptime');
-  const rangeLabel = { day: '24 horas', week: '7 dias', month: '30 dias' }[range];
-  const firebirdCpu = metricSeries(metrics, 'FIREBIRD', firebirdTarget, 'cpuPercent');
-  const firebirdMem = metricSeries(metrics, 'FIREBIRD', firebirdTarget, 'memoryPercent');
-  const diskData = metricSeries(metrics, 'SERVER', '/firebird/data', 'diskUsedPercent');
-  const diskBackup = metricSeries(metrics, 'SERVER', '/firebird/backups', 'diskUsedPercent');
-  const netOut = metricSeries(metrics, 'FIREBIRD', firebirdTarget, 'netOutputBytes');
-  const blockOut = metricSeries(metrics, 'FIREBIRD', firebirdTarget, 'blockOutputBytes');
-  const dbSizeSeries = prod ? metricSeries(metrics, 'DATABASE', prod.alias, 'fileSizeBytes').map(p => ({ ...p, v: p.v / (1024 ** 3) })) : [];
-  const dbMetricByAlias = new Map((metrics.latest || []).filter(m => m.scope === 'DATABASE').map(m => [m.target, m]));
-  const topContainers = latestPerContainer(metrics).slice(0, 5);
-  const backupOk = data.backups.filter(b => b.status === 'SUCCESS').length;
-  const backupFailed = data.backups.filter(b => b.status === 'FAILED').length;
-  const indexHealthItems = data.indexHealth || [];
-  const inactiveIndexTotal = indexHealthItems.reduce((sum, item) => sum + Number((item.inactiveIndexes ?? item.total) || 0), 0);
-  const criticalIndexDatabases = indexHealthItems.filter(item => item.severity === 'CRITICAL').length;
-  const inactiveIndexErrors = indexHealthItems.filter(item => item.error).length;
-  const maxIndexSizeDrop = Math.max(0, ...indexHealthItems.map(item => Number(item.sizeDropPercent || 0)));
-  const okIndexDatabases = indexHealthItems.filter(item => !item.error && item.severity !== 'CRITICAL').length;
-  const indexHealthDetail = inactiveIndexErrors
-    ? `${inactiveIndexErrors} banco(s) sem leitura`
-    : criticalIndexDatabases
-      ? `${criticalIndexDatabases} banco(s) sem indices${maxIndexSizeDrop >= 10 ? `, -${maxIndexSizeDrop}%` : ''}`
-      : inactiveIndexTotal
-        ? `${inactiveIndexTotal} inativos antigos`
-        : 'Indices OK';
+  const range = dashboardRanges.some(([id]) => id === params.get('range')) ? params.get('range') : 'day';
+  const hash = location.hash;
+  const data = await api('/api/dashboard');
+  if (location.hash !== hash) return;
+  const databases = data.databases.filter(item => item.type !== 'ARQUIVADO');
+  const db = databases.find(item => item.id === params.get('db')) || databases.find(item => item.isPrimary) || databases[0] || null;
+  const link = changes => `#dashboard?${new URLSearchParams({ range, ...(db ? { db: db.id } : {}), ...changes })}`;
+  const health = (data.indexHealth || []).find(item => item.databaseId === db?.id) || null;
+  const connections = data.productionConnections?.databaseId === db?.id ? data.productionConnections : null;
+  const latest = latestReadings(data.metrics, db?.alias);
+  const gap = gapReading(health?.transactionHealth, health?.transactionGap).gap;
+  const servesBackups = !['standby', 'recovery'].includes(String(data.ha?.nodeRole || '').toLowerCase());
+  const topContainers = latestPerContainer(data.metrics).slice(0, 5);
   content.innerHTML = `
     <div class="dashboard-toolbar">
       <div>
         <h2 class="page-title">Dashboard</h2>
-        <div class="text-muted small">Monitoramento operacional do Firebird, bancos e backups.</div>
+        <div class="text-muted small">${db ? escapeHtml(db.name) : 'Nenhum banco cadastrado'}</div>
       </div>
-      <div class="range-tabs" aria-label="Periodo dos graficos">
-        <a class="btn btn-sm ${range === 'day' ? 'btn-primary' : 'btn-ghost-primary'}" href="#dashboard?range=day">24h</a>
-        <a class="btn btn-sm ${range === 'week' ? 'btn-primary' : 'btn-ghost-primary'}" href="#dashboard?range=week">7d</a>
-        <a class="btn btn-sm ${range === 'month' ? 'btn-primary' : 'btn-ghost-primary'}" href="#dashboard?range=month">30d</a>
-      </div>
+      ${databases.length > 1 ? `<select id="dashboardDatabase" class="form-select dashboard-database" aria-label="Banco">${databases.map(item => `<option value="${escapeHtml(item.id)}" ${item.id === db.id ? 'selected' : ''}>${escapeHtml(item.name)}</option>`).join('')}</select>` : ''}
     </div>
-    <div class="mb-3">
-      ${dashboardAlertShortcut(data.alerts)}
+    ${attentionPanel(attentionItems({ alerts: data.alerts, databases, backups: data.backups, servesBackups }))}
+    ${dashboardCards({ db, health, connections, latest, servesBackups })}
+    <div class="dashboard-toolbar">
+      <div><h3 class="card-title mb-0">Histórico</h3><div class="text-muted small">Linha: média. Faixa clara: máxima. Ponto: pico do período.</div></div>
+      <div class="range-tabs" aria-label="Período dos gráficos">${dashboardRanges.map(([id, label]) => `<a class="btn btn-sm ${range === id ? 'btn-primary' : 'btn-ghost-primary'}" ${range === id ? 'aria-current="true"' : ''} href="${escapeHtml(link({ range: id }))}">${label}</a>`).join('')}</div>
     </div>
-    <div class="row row-cards zbx-board mb-3">
-      <div class="col-sm-6 col-xl-3"><div class="card summary-card"><div class="card-body"><div class="subheader">Bancos</div><div class="h1 mb-0">${data.databases.length}</div></div></div></div>
-      <div class="col-sm-6 col-xl-3"><div class="card summary-card"><div class="card-body"><div class="subheader">Producao</div><div class="h3 mb-0 text-truncate">${escapeHtml(prod?.name || 'Nao definido')}</div></div></div></div>
-      <div class="col-sm-6 col-xl-3"><div class="card summary-card"><div class="card-body"><div class="subheader">Conexoes producao</div><div class="h1 mb-0">${data.productionConnections?.total ?? '-'}</div><div class="text-muted small">${data.productionConnections?.error ? 'Consulta indisponivel' : escapeHtml(data.productionConnections?.databaseAlias || 'Sem banco')}</div></div></div></div>
-      <div class="col-sm-6 col-xl-3"><div class="card summary-card"><div class="card-body"><div class="subheader">Saude dos indices</div><div class="h1 mb-0 ${criticalIndexDatabases ? 'text-danger' : ''}">${okIndexDatabases}/${indexHealthItems.length || data.databases.length || '-'}</div><div class="text-muted small">${escapeHtml(indexHealthDetail)}</div></div></div></div>
-      <div class="col-sm-6 col-xl-3"><div class="card summary-card"><div class="card-body"><div class="subheader">Uptime Firebird</div><div class="h1 mb-0">${formatDuration(uptime.uptimeSeconds)}</div></div></div></div>
-    </div>
-    ${dashboardIndexCards(data.databases, indexHealthItems)}
-    <div class="row row-cards">
-      ${zabbixMetricCard('Firebird: uso de CPU em %', `${num(firebird.cpuPercent).toFixed(1)}%`, rangeLabel, gaugeChart(firebird.cpuPercent, 'CPU Firebird'))}
-      ${zabbixMetricCard('Firebird: memoria usada em %', `${num(firebird.memoryPercent).toFixed(1)}%`, `${formatBytes(firebird.memoryUsageBytes)} de ${formatBytes(firebird.memoryLimitBytes)}`, gaugeChart(firebird.memoryPercent, 'Memoria Firebird'))}
-      ${zabbixMetricCard('/firebird/data: disco usado em %', `${num(dataDisk.diskUsedPercent).toFixed(1)}%`, `${formatBytes(dataDisk.diskFreeBytes)} livre`, gaugeChart(dataDisk.diskUsedPercent, 'Disco dos bancos'))}
-      ${zabbixMetricCard('/firebird/backups: disco usado em %', `${num(backupDisk.diskUsedPercent).toFixed(1)}%`, `${formatBytes(backupDisk.diskFreeBytes)} livre`, gaugeChart(backupDisk.diskUsedPercent, 'Disco de backups'))}
-    </div>
-    <div class="row row-cards">
-      ${zabbixGraphCard('Firebird: historico de CPU em %', `Periodo: ${rangeLabel}`, lineChart(firebirdCpu, '%', { min: 0, max: 100, warn: 75, crit: 90 }))}
-      ${zabbixGraphCard('Firebird: historico de memoria em %', `Periodo: ${rangeLabel}`, lineChart(firebirdMem, '%', { min: 0, max: 100, warn: 75, crit: 90 }))}
-      ${zabbixGraphCard('/firebird/data: historico de disco em %', `Periodo: ${rangeLabel}`, lineChart(diskData, '%', { min: 0, max: 100, warn: 85, crit: 95 }))}
-      ${zabbixGraphCard('/firebird/backups: historico de disco em %', `Periodo: ${rangeLabel}`, lineChart(diskBackup, '%', { min: 0, max: 100, warn: 85, crit: 95 }))}
-      ${zabbixGraphCard('Firebird: trafego de saida por coleta', firebirdTarget === 'firebird_host' ? 'Indisponivel por processo no modo host' : 'Delta entre coletas do container', lineChart(netOut.map((p, i, arr) => i === 0 ? { ...p, v: 0 } : { ...p, v: Math.max(p.v - arr[i - 1].v, 0) }), 'B'))}
-      ${zabbixGraphCard('Firebird: escrita em disco por coleta', firebirdTarget === 'firebird_host' ? 'Delta de I/O do processo no host' : 'Delta de Block I/O gravado', lineChart(blockOut.map((p, i, arr) => i === 0 ? { ...p, v: 0 } : { ...p, v: Math.max(p.v - arr[i - 1].v, 0) }), 'B'))}
-      ${zabbixGraphCard(`Banco principal: crescimento em GB`, prod?.alias ? `Alias: ${prod.alias}` : 'Sem banco principal definido', lineChart(dbSizeSeries, 'GB'), 'col-lg-8')}
-    </div>
-    <div class="row row-cards">
-      <div class="col-lg-8">
-        <div class="card"><div class="card-header"><h3 class="card-title">Bancos monitorados</h3></div><div class="table-responsive">
-          <table class="table"><thead><tr><th>Nome</th><th>Alias</th><th>Tipo</th><th>Status</th><th class="db-size">Tamanho</th><th>Ultima checagem</th></tr></thead>
-          <tbody>${data.databases.map(d => {
-            const metric = dbMetricByAlias.get(d.alias) || {};
-            return `<tr><td>${escapeHtml(d.name)}</td><td>${escapeHtml(d.alias)}</td><td>${badge(d.type)}</td><td>${escapeHtml(d.status)}</td><td>${formatBytes(metric.fileSizeBytes)}</td><td>${d.lastCheckAt ? new Date(d.lastCheckAt).toLocaleString() : '-'}</td></tr>`;
-          }).join('')}</tbody></table>
-        </div></div>
-      </div>
-      <div class="col-lg-4">
-        <div class="card zbx-panel mb-3"><div class="card-body">
-          <div class="zbx-title">Containers por CPU</div>
-          <div class="table-responsive">
-            <table class="table table-sm mb-0"><thead><tr><th>Container</th><th>CPU</th><th>Mem.</th></tr></thead><tbody>
-              ${topContainers.length ? topContainers.map(c => `<tr><td>${escapeHtml(c.target)}</td><td><span class="badge bg-${percentColorClass(c.cpuPercent) === 'crit' ? 'danger' : percentColorClass(c.cpuPercent) === 'warn' ? 'warning' : 'success'}">${num(c.cpuPercent).toFixed(1)}%</span></td><td>${num(c.memoryPercent).toFixed(1)}%</td></tr>`).join('') : '<tr><td colspan="3" class="text-muted">Sem dados de containers.</td></tr>'}
-            </tbody></table>
-          </div>
-        </div></div>
-        <div class="card"><div class="card-body">
-          <div class="subheader">Backups</div>
-          <div class="h2">${data.backups.length}</div>
-          <div class="text-muted small">Ultimos registros: ${backupOk} sucesso, ${backupFailed} falha</div>
-          <div class="mt-2 small">/firebird/backups: ${formatBytes(backupDisk.diskFreeBytes)} livre</div>
-        </div></div>
-      </div>
-    </div>
-  `;
+    <div id="dashboardCharts" class="row row-cards mb-3"><div class="col-12 text-muted">Carregando os gráficos...</div></div>
+    <details class="card"><summary class="card-body">Containers do TronSystem</summary><div class="table-responsive">
+      <table class="table table-sm mb-0"><thead><tr><th>Container</th><th>CPU</th><th>Memória</th></tr></thead><tbody>
+        ${topContainers.length ? topContainers.map(item => `<tr><td>${escapeHtml(item.target)}</td><td>${item.cpuPercent == null ? 'Sem leitura' : `${num(item.cpuPercent).toFixed(1)}%`}</td><td>${item.memoryPercent == null ? 'Sem leitura' : `${num(item.memoryPercent).toFixed(1)}%`}</td></tr>`).join('') : '<tr><td colspan="3" class="text-muted">Sem leitura.</td></tr>'}
+      </tbody></table></div></details>`;
+  const picker = document.getElementById('dashboardDatabase');
+  if (picker) picker.onchange = () => { location.hash = link({ db: picker.value }); };
+  const board = document.getElementById('dashboardCharts');
+  try {
+    const history = await api(`/api/metrics/history?range=${range}&databaseId=${encodeURIComponent(db?.id || '')}`);
+    if (!board.isConnected) return;
+    const paint = () => paintDashboardCharts(history, db, { ...latest, gap, conn: connections?.total ?? null });
+    paint();
+    let width = board.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (!board.isConnected) return observer.disconnect();
+      if (Math.abs(board.clientWidth - width) < 20) return;
+      width = board.clientWidth;
+      paint();
+    });
+    observer.observe(board);
+  } catch (err) {
+    if (board.isConnected) board.innerHTML = `<div class="col-12"><div class="alert alert-warning mb-0">Não foi possível carregar os gráficos: ${escapeHtml(err.message)}</div></div>`;
+  }
 }
+
+for (const type of ['pointerover', 'pointerdown']) document.addEventListener(type, event => {
+  const hit = event.target.closest?.('[data-hist-readout]');
+  if (hit) hit.closest('[data-dashboard-chart]').querySelector('.hist-readout').textContent = hit.dataset.histReadout;
+});
 
 function connectionPanel(info) {
   return `
@@ -710,6 +577,11 @@ function connectionPanel(info) {
     </div>`;
 }
 
+function connectedOverDay(value) {
+  const connected = new Date(String(value || '').slice(0, 19).replace(' ', 'T')).getTime();
+  return Number.isFinite(connected) && Date.now() - connected > 86_400_000;
+}
+
 function databaseConnectionsPanel(data) {
   if (data?.error) {
     return `<div class="card mb-3"><div class="card-header"><h3 class="card-title">Conexoes ativas</h3></div>
@@ -726,14 +598,14 @@ function databaseConnectionsPanel(data) {
     </div>
     <div class="table-responsive">
       <table class="table table-sm mb-0">
-        <thead><tr><th>IP / origem</th><th>Executavel</th><th>PID</th><th>Usuario</th><th>Conectado em</th><th>Estado</th></tr></thead>
+        <thead><tr><th>Computador</th><th>Programa</th><th>PID</th><th>Usuario</th><th>Conectado em</th><th>Estado</th></tr></thead>
         <tbody>
           ${attachments.length ? attachments.map(item => `<tr>
-            <td><code>${escapeHtml(item.remoteAddress || 'local/nao informado')}</code></td>
-            <td>${escapeHtml(item.remoteProcess || 'Nao informado pelo cliente')}</td>
+            <td><code>${escapeHtml(machineName(item.remoteAddress))}</code></td>
+            <td title="${escapeHtml(item.remoteProcess || '')}">${escapeHtml(programName(item.remoteProcess))}</td>
             <td>${escapeHtml(item.remotePid || '-')}</td>
             <td>${escapeHtml(item.user || '-')}</td>
-            <td>${item.connectedAt ? escapeHtml(item.connectedAt) : '-'}</td>
+            <td>${escapeHtml(serverTimeText(item.connectedAt))}${connectedOverDay(item.connectedAt) ? ' <span class="badge bg-warning text-dark">mais de 1 dia</span>' : ''}</td>
             <td><span class="badge bg-${item.state === 'ACTIVE' ? 'success' : 'secondary'}">${escapeHtml(item.state)}</span></td>
           </tr>`).join('') : '<tr><td colspan="6" class="text-muted">Nenhuma conexao de usuario identificada.</td></tr>'}
         </tbody>
@@ -810,8 +682,7 @@ function databaseConnectionHistoryPanel(data) {
 function databaseSessionsShell(db) {
   return `<div class="card mb-3">
     <div class="card-header d-flex flex-wrap align-items-center justify-content-between gap-2">
-      <div><h3 class="card-title">Sessoes Firebird - ${escapeHtml(db.name)}</h3><div class="text-muted small">Monitoramento somente leitura do banco ${escapeHtml(db.alias)}.</div></div>
-      <button class="btn btn-sm btn-outline-secondary" data-close-sessions>Fechar</button>
+      <div><h3 class="card-title">Sessoes no banco</h3><div class="text-muted small">Monitoramento somente leitura do banco ${escapeHtml(db.alias)}.</div></div>
     </div>
     <div class="card-body">
       <div class="btn-group mb-3" role="group">
@@ -881,63 +752,7 @@ function bindDatabaseSessionsPanel(db, slot) {
   };
   slot.querySelector('[data-session-tab="active"]').onclick = showActive;
   slot.querySelector('[data-session-tab="history"]').onclick = showHistory;
-  slot.querySelector('[data-close-sessions]').onclick = () => {
-    stopDatabaseConnectionsPolling();
-    slot.innerHTML = '';
-  };
   showActive();
-}
-
-function databaseDetailsPanel(db, diagnostic, haStatus) {
-  const status = databaseStatusView(db, diagnostic);
-  const diagnosticPath = diagnostic?.path || db.filePath;
-  const usingStandbyPath = diagnostic?.pathRole === 'standby_read_only' || diagnosticPath !== db.filePath;
-  const transactionHealth = diagnostic?.transactionHealth || diagnostic?.indexHealth?.transactionHealth || null;
-  return `
-    <div class="card mb-3" id="databaseDetailsPanel">
-      <div class="card-header d-flex align-items-center justify-content-between">
-        <h3 class="card-title">Detalhes - ${escapeHtml(db.name)}</h3>
-        <span class="badge bg-${status.className}" title="${escapeHtml(status.title)}">${escapeHtml(status.text)}</span>
-      </div>
-      <div class="card-body">
-        <div class="alert alert-${status.className === 'success' ? 'success' : status.className === 'danger' ? 'danger' : 'info'} mb-3">${escapeHtml(status.title)}</div>
-        ${usingStandbyPath ? `<div class="alert alert-info mb-3">Este standby esta exibindo os dados do arquivo restaurado em <code>${escapeHtml(diagnosticPath)}</code>. O arquivo de producao <code>${escapeHtml(db.filePath)}</code> so sera substituido na promocao.</div>` : ''}
-        ${haOperationWarning(haStatus)}
-        <div class="row g-3">
-          <div class="col-md-3"><div class="subheader">Alias</div><div>${escapeHtml(db.alias)}</div></div>
-          <div class="col-md-3"><div class="subheader">Tipo</div><div>${badge(db.type)}</div></div>
-          <div class="col-md-3"><div class="subheader">Tamanho do banco</div><div>${diagnostic?.fileSizeBytes !== null && diagnostic?.fileSizeBytes !== undefined ? formatBytes(diagnostic.fileSizeBytes) : 'Nao informado'}</div></div>
-          <div class="col-md-3"><div class="subheader">Versao</div><div>${escapeHtml(diagnostic?.version || 'Nao informado')}</div></div>
-          <div class="col-md-3"><div class="subheader">Empresa Sintegra</div><div>${escapeHtml(diagnostic?.licensedUnit || 'Nao informado')}</div></div>
-          <div class="col-md-6"><div class="subheader">Caminho consultado</div><code>${escapeHtml(diagnosticPath)}</code></div>
-          ${usingStandbyPath ? `<div class="col-md-6"><div class="subheader">Caminho de producao</div><code>${escapeHtml(db.filePath)}</code></div>` : ''}
-          ${db.standbyPath ? `<div class="col-md-6"><div class="subheader">Caminho standby</div><code>${escapeHtml(db.standbyPath)}</code></div>` : ''}
-          ${db.standbyStatus ? `<div class="col-md-3"><div class="subheader">Status standby</div><div>${escapeHtml(db.standbyStatus)}</div></div>` : ''}
-          ${transactionHealthPanel(transactionHealth)}
-          <div class="col-md-3"><div class="subheader">Operacao</div><div>${operationBadge(db)}</div></div>
-          ${db.operationStartedAt ? `<div class="col-md-3"><div class="subheader">Inicio operacao</div><div>${new Date(db.operationStartedAt).toLocaleString()}</div></div>` : ''}
-          ${db.operationExpiresAt ? `<div class="col-md-3"><div class="subheader">Expira em</div><div>${new Date(db.operationExpiresAt).toLocaleString()}</div></div>` : ''}
-          <div class="col-md-3"><div class="subheader">Ultima checagem</div><div>${db.lastCheckAt ? new Date(db.lastCheckAt).toLocaleString() : '-'}</div></div>
-          <div class="col-md-3"><div class="subheader">Ultimo backup</div><div>${db.lastBackupAt ? new Date(db.lastBackupAt).toLocaleString() : '-'}</div></div>
-          <div class="col-md-3"><div class="subheader">Backup automatico</div><div>${db.backupEnabled ? 'Ativo' : 'Inativo'}</div></div>
-          <div class="col-md-3"><div class="subheader">Frequencia</div><div>${escapeHtml(db.backupFrequencyMinutes)} min</div></div>
-          <div class="col-md-3"><div class="subheader">Retencao</div><div>${escapeHtml(db.retentionDays)} dias</div></div>
-          ${diagnostic?.error ? `<div class="col-12"><div class="alert alert-danger mb-0">${escapeHtml(diagnostic.error)}</div></div>` : ''}
-        </div>
-        <div class="mt-3 btn-list">
-          <button class="btn btn-sm btn-outline-dark" data-detail-connection="${db.id}">Conexao</button>
-          <button class="btn btn-sm btn-outline-primary" data-detail-sessions="${db.id}">Sessoes Firebird</button>
-          <button class="btn btn-sm btn-outline-primary" data-detail-primary="${db.id}">Marcar producao</button>
-          <button class="btn btn-sm btn-outline-secondary" data-detail-validate="${db.id}" title="Executa gstat -h, atualiza a ultima checagem e reavalia o alerta de indices inativos.">Validar</button>
-          <button class="btn btn-sm btn-outline-info" data-detail-online="${db.id}">gfix -online</button>
-          <button class="btn btn-sm btn-outline-success" data-detail-backup="${db.id}" title="Gera backup e disponibiliza para download, sem restaurar o banco.">Fazer backup</button>
-          <button class="btn btn-sm btn-outline-danger" data-detail-maintenance="${db.id}" title="Gera backup, restaura em area temporaria, valida e substitui o banco original pelo restaurado.">Manutencao automatica</button>
-          <button class="btn btn-sm btn-outline-danger" data-detail-disable-indexes="${db.id}">Desativar indices</button>
-        </div>
-        <div id="detailConnectionSlot" class="mt-3"></div>
-        <div id="detailSessionsSlot" class="mt-3"></div>
-      </div>
-    </div>`;
 }
 
 function firebirdServiceCard(info) {
@@ -994,80 +809,90 @@ function bindFirebirdActions(refresh) {
   });
 }
 
-async function databases() {
-  content.innerHTML = '<div class="page-header"><h2 class="page-title">Bancos</h2></div><div class="text-muted">Carregando bancos e status do Firebird...</div>';
-  const [dbsResult, diagnosticResult, firebirdResult, haResult] = await Promise.allSettled([
+async function loadDatabaseContext() {
+  const [dbsResult, diagnosticResult, firebirdResult, haResult, alertsResult] = await Promise.allSettled([
     api('/api/databases'),
     api('/api/preflight'),
     api('/api/services/firebird'),
-    api('/api/ha/status')
+    api('/api/ha/status'),
+    api('/api/alerts?status=active')
   ]);
-  const dbs = dbsResult.status === 'fulfilled' && Array.isArray(dbsResult.value) ? dbsResult.value : [];
-  const diagnosticData = diagnosticResult.status === 'fulfilled' ? diagnosticResult.value : { databases: [], error: diagnosticResult.reason?.message || 'Diagnostico indisponivel' };
-  const firebirdInfo = firebirdResult.status === 'fulfilled'
-    ? firebirdResult.value
-    : { mode: 'host', service: 'firebird', status: 'unknown', details: firebirdResult.reason?.message || 'Status indisponivel', logs: '', label: 'Servico Firebird' };
-  const haStatus = haResult.status === 'fulfilled' ? haResult.value : null;
+  const value = (result, fallback) => result.status === 'fulfilled' ? result.value : fallback;
+  const failure = (label, result) => result.status === 'rejected' ? `${label}: ${result.reason?.message || 'falha na API'}` : '';
+  const dbs = value(dbsResult, []);
+  const haStatus = value(haResult, null);
+  const alertList = value(alertsResult, []);
+  return {
+    dbs: Array.isArray(dbs) ? dbs : [],
+    dbsFailed: dbsResult.status === 'rejected',
+    diagnosticById: new Map((value(diagnosticResult, {}).databases || []).map(item => [item.id, item])),
+    firebirdInfo: value(firebirdResult, { mode: 'host', service: 'firebird', status: 'unknown', details: firebirdResult.reason?.message || 'Status indisponivel', logs: '', label: 'Servico Firebird' }),
+    haStatus,
+    alerts: Array.isArray(alertList) ? alertList : [],
+    servesBackups: !['standby', 'recovery'].includes(String(haStatus?.nodeRole || '').toLowerCase()),
+    warnings: [failure('Bancos', dbsResult), failure('Diagnostico', diagnosticResult), failure('Servico Firebird', firebirdResult)].filter(Boolean)
+  };
+}
+
+function databaseVerdictFor(db, context) {
+  return databaseVerdict(db, context.diagnosticById.get(db.id), { alerts: context.alerts, servesBackups: context.servesBackups });
+}
+
+function fileSizeText(diagnostic) {
+  const size = finiteNumber(diagnostic?.fileSizeBytes);
+  return size === null ? 'Sem leitura' : formatBytes(size);
+}
+
+async function databases() {
+  currentDatabasePage = null;
+  content.innerHTML = '<div class="page-header"><h2 class="page-title">Bancos</h2></div><div class="text-muted">Carregando bancos e status do Firebird...</div>';
+  const context = await loadDatabaseContext();
+  if ((location.hash || '').split('?')[0] !== '#databases') return; // Saiu da tela enquanto carregava.
+  const { dbs, diagnosticById, warnings } = context;
   const hasProductionDatabase = dbs.some(db => db.isPrimary || db.type === 'PRODUCAO');
-  const diagnosticById = new Map((diagnosticData.databases || []).map(db => [db.id, db]));
-  const loadWarnings = [
-    dbsResult.status === 'rejected' ? `Bancos: ${dbsResult.reason?.message || 'falha na API'}` : '',
-    diagnosticResult.status === 'rejected' ? `Diagnostico: ${diagnosticResult.reason?.message || 'falha na API'}` : '',
-    firebirdResult.status === 'rejected' ? `Servico Firebird: ${firebirdResult.reason?.message || 'falha na API'}` : ''
-  ].filter(Boolean);
   content.innerHTML = `
-    <div class="page-header"><h2 class="page-title">Bancos</h2></div>
-    ${loadWarnings.length ? `<div class="alert alert-warning mb-3">${escapeHtml(loadWarnings.join(' | '))}</div>` : ''}
-    ${firebirdServiceCard(firebirdInfo)}
-    <div id="connectionSlot"></div>
-    <div id="databaseDetailsSlot"></div>
-    <div class="card mb-3"><div class="card-body">
+    <div class="page-header d-flex flex-row align-items-center justify-content-between"><h2 class="page-title">Bancos</h2>
+      <button id="btnToggleCreateDb" class="btn btn-outline-primary" type="button" aria-expanded="false">Criar banco</button></div>
+    ${warnings.length ? `<div class="alert alert-warning mb-3">${escapeHtml(warnings.join(' | '))}</div>` : ''}
+    <div id="createDatabaseCard" class="card mb-3 ${dbs.length || context.dbsFailed ? 'hidden' : ''}"><div class="card-body">
       <h3>Criar banco</h3>
       <div class="row g-2">
-        <div class="col-md"><input id="dbName" class="form-control" placeholder="Nome do cliente"></div>
-        <div class="col-md"><input id="dbAlias" class="form-control" placeholder="erp_tronsoft" value="${hasProductionDatabase ? '' : 'ERP_TRONSOFT'}" ${hasProductionDatabase ? '' : 'readonly'}></div>
-        <div class="col-md"><select id="dbType" class="form-select"><option value="PRODUCAO">Producao</option><option value="LEGADO_CONSULTA">Legado/Consulta</option><option value="HOMOLOGACAO">Homologacao</option></select></div>
+        <div class="col-md"><input id="dbName" class="form-control" placeholder="Nome do cliente" aria-label="Nome do cliente"></div>
+        <div class="col-md"><input id="dbAlias" class="form-control" placeholder="erp_tronsoft" aria-label="Alias" value="${hasProductionDatabase ? '' : 'ERP_TRONSOFT'}" ${hasProductionDatabase ? '' : 'readonly'}></div>
+        <div class="col-md"><select id="dbType" class="form-select" aria-label="Tipo"><option value="PRODUCAO">Producao</option><option value="LEGADO_CONSULTA">Legado/Consulta</option><option value="HOMOLOGACAO">Homologacao</option></select></div>
         <div class="col-auto"><button id="btnAddDb" class="btn btn-primary">Criar</button></div>
         <div class="col-12"><div class="form-text">O primeiro banco de producao usa obrigatoriamente o alias erp_tronsoft.</div></div>
         <div class="col-12"><div id="dbError" class="text-danger small mt-2"></div></div>
       </div>
     </div></div>
-    <div class="card"><div class="table-responsive"><table class="table"><thead><tr><th>Nome</th><th>Alias</th><th>Status</th><th>Tipo</th><th>Operacao</th><th>Producao</th><th>Backup</th><th>Acoes</th></tr></thead><tbody>${dbs.map(d => {
-      const diagnostic = diagnosticById.get(d.id);
-      const status = databaseStatusView(d, diagnostic);
-      return `<tr>
-        <td>${escapeHtml(d.name)}</td>
-        <td>${escapeHtml(d.alias)}</td>
-        <td title="${escapeHtml(status.title)}"><span class="status-dot bg-${status.className}"></span>${escapeHtml(status.text)}</td>
-        <td>${badge(d.type)}</td>
-        <td>${operationBadge(d)}</td>
-        <td>${d.isPrimary ? 'Sim' : 'Nao'}</td>
-        <td>
-          <div class="backup-settings-cell">
-            <label class="form-check small mb-2">
-              <input class="form-check-input" type="checkbox" title="Ativar backup automatico" data-backup-enabled="${d.id}" ${d.backupEnabled ? 'checked' : ''}>
-              <span class="form-check-label">Automatico</span>
-            </label>
-            <div class="d-flex flex-wrap gap-2">
-              <label class="small text-muted">Frequencia
-                <div class="input-group input-group-sm">
-                  <input class="form-control" type="number" min="1" max="10080" step="1" data-backup-frequency="${d.id}" value="${escapeHtml(d.backupFrequencyMinutes || 30)}">
-                  <span class="input-group-text">min</span>
-                </div>
-              </label>
-              <label class="small text-muted">Retencao
-                <div class="input-group input-group-sm">
-                  <input class="form-control" type="number" min="1" max="365" step="1" data-backup-retention="${d.id}" value="${escapeHtml(d.retentionDays || 30)}">
-                  <span class="input-group-text">dias</span>
-                </div>
-              </label>
-            </div>
-          </div>
-        </td>
-        <td><button class="btn btn-sm btn-outline-primary" data-details="${d.id}">Detalhes</button> <button class="btn btn-sm btn-outline-warning" data-save-backup="${d.id}">Salvar backup</button></td>
-      </tr>`;
-    }).join('')}</tbody></table></div></div>`;
+    <div class="card mb-3"><div class="table-responsive"><table class="table table-vcenter table-hover database-list mb-0">
+      <thead><tr><th>Banco</th><th>Situacao</th><th>Tamanho</th><th>Gap</th><th>Ultimo backup</th><th>Operacao</th></tr></thead>
+      <tbody>${dbs.length ? dbs.map(db => {
+        const diagnostic = diagnosticById.get(db.id);
+        const verdict = databaseVerdictFor(db, context);
+        const gap = gapReading(diagnostic?.transactionHealth, diagnostic?.transactionGap);
+        const backup = backupReading(db);
+        const tone = level => ['warning', 'critical'].includes(level) ? `text-${levelColor(level)} fw-bold` : '';
+        return `<tr data-open-database="${escapeHtml(databaseHref(db.id))}">
+          <td><a href="${escapeHtml(databaseHref(db.id))}" class="fw-bold">${escapeHtml(db.name)}</a><div class="text-muted small">${escapeHtml(db.alias)} ${badge(db.type)}</div></td>
+          <td><span class="status-dot bg-${verdict.color}"></span>${escapeHtml(verdict.label)}${verdict.reasons[0] ? `<div class="text-muted small">${escapeHtml(verdict.reasons[0].text)}${verdict.reasons.length > 1 ? ` e mais ${verdict.reasons.length - 1}` : ''}</div>` : ''}</td>
+          <td>${fileSizeText(diagnostic)}</td>
+          <td class="${tone(gap.level)}">${integerText(gap.gap)}</td>
+          <td class="${context.servesBackups ? tone(backup.level) : ''}">${db.lastBackupAt ? escapeHtml(formatDateTime(db.lastBackupAt)) : 'Nenhum'}${db.backupEnabled ? '' : '<div class="text-muted small">Automatico desligado</div>'}</td>
+          <td>${operationBadge(db)}</td>
+        </tr>`;
+      }).join('') : `<tr><td colspan="6" class="text-muted">${context.dbsFailed ? 'Nao foi possivel carregar os bancos.' : 'Nenhum banco cadastrado.'}</td></tr>`}</tbody>
+    </table></div></div>
+    ${firebirdServiceCard(context.firebirdInfo)}`;
 
+  document.querySelectorAll('[data-open-database]').forEach(row => row.onclick = event => {
+    if (!event.target.closest('a')) location.hash = row.dataset.openDatabase;
+  });
+  btnToggleCreateDb.onclick = () => {
+    const hidden = createDatabaseCard.classList.toggle('hidden');
+    btnToggleCreateDb.setAttribute('aria-expanded', String(!hidden));
+    if (!hidden) dbName.focus();
+  };
   const syncAliasLock = () => {
     const firstProduction = !hasProductionDatabase && dbType.value === 'PRODUCAO';
     dbAlias.readOnly = firstProduction;
@@ -1093,169 +918,395 @@ async function databases() {
     }
   };
   bindFirebirdActions(databases);
-  document.querySelectorAll('[data-details]').forEach(b => b.onclick = () => {
-    const db = dbs.find(item => item.id === b.dataset.details);
-    if (!db) return;
-    databaseDetailsSlot.innerHTML = databaseDetailsPanel(db, diagnosticById.get(db.id), haStatus);
-    databaseDetailsSlot.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    const bindCopy = root => root.querySelectorAll('[data-copy]').forEach(copy => copy.onclick = async () => {
+}
+
+function databaseSummaryPanel(db, context) {
+  const diagnostic = context.diagnosticById.get(db.id);
+  const verdict = databaseVerdictFor(db, context);
+  const gap = gapReading(diagnostic?.transactionHealth, diagnostic?.transactionGap);
+  const backup = backupReading(db);
+  const path = diagnostic?.path || db.filePath;
+  const usingStandbyPath = diagnostic?.pathRole === 'standby_read_only' || path !== db.filePath;
+  const stat = (label, value, detail, tab) => `<div class="col-sm-6 col-xl-3"><a class="card summary-card text-reset text-decoration-none" href="${escapeHtml(databaseHref(db.id, tab))}"><div class="card-body">
+    <div class="subheader">${label}</div><div class="h2 mb-1">${value}</div><div class="text-muted small">${detail}</div></div></a></div>`;
+  const field = (label, value) => `<div class="col-md-4"><div class="subheader">${label}</div><div class="text-break">${value}</div></div>`;
+  return `
+    ${verdict.reasons.length ? `<div class="card mb-3"><div class="card-header"><h3 class="card-title">Precisa de atencao</h3></div><div class="list-group list-group-flush">
+      ${verdict.reasons.map(item => `<a class="list-group-item list-group-item-action" href="${escapeHtml(databaseHref(db.id, item.tab))}"><span class="status-dot bg-${levelColor(item.level)}"></span>${escapeHtml(item.text)}</a>`).join('')}
+    </div></div>` : '<div class="alert alert-success mb-3">O banco responde, o gap esta normal e o backup esta em dia.</div>'}
+    ${diagnostic?.error ? `<div class="alert alert-danger mb-3">${escapeHtml(diagnostic.error)}</div>` : ''}
+    ${usingStandbyPath ? `<div class="alert alert-info mb-3">Este standby esta exibindo os dados do arquivo restaurado em <code>${escapeHtml(path)}</code>. O arquivo de producao <code>${escapeHtml(db.filePath)}</code> so sera substituido na promocao.</div>` : ''}
+    <div class="row row-cards mb-3">
+      ${stat('Tamanho', fileSizeText(diagnostic), `Versao do banco ${escapeHtml(diagnostic?.version || 'sem leitura')}`, 'summary')}
+      ${stat('Gap de transacoes', integerText(gap.gap), 'Ver quem segura', 'transactions')}
+      ${stat('Ultimo backup', db.lastBackupAt ? escapeHtml(formatDateTime(db.lastBackupAt)) : 'Nenhum', context.servesBackups ? escapeHtml(backup.text) : 'Feito no servidor principal', 'backups')}
+      ${stat('Operacao', operationBadge(db), db.operationStartedAt ? `Desde ${escapeHtml(formatDateTime(db.operationStartedAt))}` : 'Nenhuma em andamento', 'maintenance')}
+    </div>
+    <div class="card mb-3"><div class="card-header"><h3 class="card-title">Cadastro</h3></div><div class="card-body"><div class="row g-3">
+      ${field('Empresa', escapeHtml(diagnostic?.licensedUnit || 'Sem leitura'))}
+      ${field('Alias', escapeHtml(db.alias))}
+      ${field('Tipo', `${badge(db.type)}${db.isPrimary ? ' Banco de producao' : ''}`)}
+      ${field('Arquivo', `<code>${escapeHtml(path)}</code>`)}
+      ${db.standbyPath ? field('Arquivo no standby', `<code>${escapeHtml(db.standbyPath)}</code>`) : ''}
+      ${db.standbyStatus && db.standbyStatus !== 'DISABLED' ? field('Situacao do standby', escapeHtml(db.standbyStatus)) : ''}
+      ${field('Ultima validacao', db.lastCheckAt ? escapeHtml(formatDateTime(db.lastCheckAt)) : 'Nunca')}
+    </div></div></div>
+    <button class="btn btn-outline-secondary mb-3" data-detail-connection="${escapeHtml(db.id)}">Dados de conexao</button>
+    <div id="detailConnectionSlot"></div>`;
+}
+
+function databaseBackupsPanel(db, context) {
+  const backup = backupReading(db);
+  const next = db.backupEnabled && context.servesBackups && backup.nextAt ? new Date(Math.max(backup.nextAt, Date.now())) : null;
+  return `
+    <div class="card mb-3"><div class="card-header"><h3 class="card-title">Backup automatico</h3></div><div class="card-body">
+      <p class="${backup.level === 'warning' && context.servesBackups ? 'text-warning fw-bold' : 'text-muted'}">${context.servesBackups ? escapeHtml(backup.text) : 'O backup e feito no servidor principal.'}${next ? `. Proximo previsto: ${escapeHtml(formatDateTime(next))}` : ''}</p>
+      <div class="d-flex flex-wrap align-items-end gap-3">
+        <label class="form-check mb-2"><input class="form-check-input" type="checkbox" data-backup-enabled ${db.backupEnabled ? 'checked' : ''}><span class="form-check-label">Ligado</span></label>
+        <label class="small text-muted">Frequencia<div class="input-group"><input class="form-control" type="number" min="1" max="10080" data-backup-frequency value="${escapeHtml(db.backupFrequencyMinutes || 30)}"><span class="input-group-text">min</span></div></label>
+        <label class="small text-muted">Guardar no servidor<div class="input-group"><input class="form-control" type="number" min="1" max="365" data-backup-retention value="${escapeHtml(db.retentionDays || 30)}"><span class="input-group-text">dias</span></div></label>
+        <button class="btn btn-primary" data-save-backup>Salvar</button>
+        <button class="btn btn-outline-success" data-detail-backup="${escapeHtml(db.id)}" title="Gera backup e disponibiliza para download, sem restaurar o banco.">Fazer backup agora</button>
+      </div>
+      <div class="text-danger small mt-2" data-backup-error></div>
+    </div></div>
+    <div class="card mb-3"><div class="card-header"><h3 class="card-title">Ultimos backups</h3></div><div id="databaseBackupList"><div class="card-body text-muted">Carregando...</div></div></div>`;
+}
+
+function databaseBackupRows(jobs) {
+  const status = { SUCCESS: ['success', 'Concluido'], FAILED: ['danger', 'Falhou'], RUNNING: ['primary', 'Em andamento'], PENDING: ['secondary', 'Na fila'] };
+  if (!jobs.length) return '<div class="card-body text-muted">Nenhum backup registrado para este banco.</div>';
+  return `<div class="table-responsive"><table class="table table-vcenter mb-0"><thead><tr><th>Data</th><th>Situacao</th><th>Duracao</th><th>Tamanho</th><th>Arquivo</th></tr></thead><tbody>${jobs.slice(0, 20).map(job => {
+    const [color, label] = status[job.status] || ['secondary', job.status];
+    const seconds = job.startedAt && job.finishedAt ? (new Date(job.finishedAt) - new Date(job.startedAt)) / 1000 : null;
+    return `<tr><td>${escapeHtml(formatDateTime(job.createdAt))}</td>
+      <td><span class="badge bg-${color}">${escapeHtml(label)}</span>${job.errorMessage ? `<div class="text-danger small text-break">${escapeHtml(job.errorMessage)}</div>` : ''}</td>
+      <td>${escapeHtml(ageText(seconds))}</td><td>${job.backupSize ? formatBytes(job.backupSize) : '-'}</td>
+      <td class="text-break small">${job.status === 'SUCCESS' && job.backupPath ? `<a href="${escapeHtml(apiUrl(`/api/backups/${job.id}/download`))}">${escapeHtml(programName(job.backupPath))}</a>` : escapeHtml(job.backupPath ? programName(job.backupPath) : '-')}</td></tr>`;
+  }).join('')}</tbody></table></div>`;
+}
+
+function databaseMaintenancePanel(db, context) {
+  const id = escapeHtml(db.id);
+  const action = (title, text, button) => `<div class="list-group-item d-flex flex-wrap align-items-center justify-content-between gap-3"><div class="database-action-text"><div class="fw-bold">${title}</div><div class="text-muted small">${text}</div></div>${button}</div>`;
+  return `
+    ${haOperationWarning(context.haStatus)}
+    <div class="card mb-3"><div class="card-header"><h3 class="card-title">Verificar e liberar</h3></div><div class="list-group list-group-flush">
+      ${action('Validar banco', 'Le o cabecalho do banco e confere os indices. Nao interrompe o uso.', `<button class="btn btn-outline-primary" data-detail-validate="${id}">Validar</button>`)}
+      ${action('Liberar banco bloqueado', 'Use quando o sistema nao conecta ou aceita um usuario so, porque o banco ficou em modo manutencao (gfix -online).', `<button class="btn btn-outline-primary" data-detail-online="${id}">Liberar</button>`)}
+      ${db.isPrimary ? '' : action('Tornar este o banco de producao', 'O banco de producao atual passa a ser legado, somente leitura.', `<button class="btn btn-outline-warning" data-detail-primary="${id}">Tornar producao</button>`)}
+    </div></div>
+    <div class="card border-danger mb-3"><div class="card-header"><div><h3 class="card-title text-danger">Acoes que param o banco</h3><div class="text-muted small">Ninguem consegue usar o sistema enquanto elas rodam. Faca com a casa fechada.</div></div></div><div class="list-group list-group-flush">
+      ${action('Manutencao automatica', 'Gera backup, restaura em area temporaria, valida e troca o banco pelo restaurado.', `<button class="btn btn-outline-danger" data-detail-maintenance="${id}">Manutencao automatica</button>`)}
+      ${action('Desativar indices', 'Troca o banco por uma copia sem indices. Deixa o sistema lento; so para investigacao.', `<button class="btn btn-outline-danger" data-detail-disable-indexes="${id}">Desativar indices</button>`)}
+    </div></div>`;
+}
+
+async function connectedNowText(db) {
+  try {
+    const data = await api(`/api/databases/${db.id}/connections`);
+    const list = data.attachments || [];
+    if (!list.length) return 'Nenhum programa conectado na ultima leitura.';
+    return `Conectados na ultima leitura (${list.length}):\n${list.slice(0, 8).map(item => `- ${programName(item.remoteProcess)} em ${machineName(item.remoteAddress)}`).join('\n')}${list.length > 8 ? `\n- e mais ${list.length - 8}` : ''}`;
+  } catch {
+    return 'Nao foi possivel ler quem esta conectado agora.';
+  }
+}
+
+function bindDatabaseActions(root, db, operationSlot, refresh) {
+  root.querySelectorAll('[data-detail-connection]').forEach(btn => btn.onclick = async () => {
+    const slot = root.querySelector('#detailConnectionSlot');
+    if (slot.innerHTML) { slot.innerHTML = ''; return; }
+    try {
+      slot.innerHTML = connectionPanel(await api(`/api/databases/${db.id}/connection`));
+    } catch (err) {
+      slot.innerHTML = `<div class="alert alert-warning">${escapeHtml(err.message)}</div>`;
+    }
+    slot.querySelectorAll('[data-copy]').forEach(copy => copy.onclick = async () => {
       await navigator.clipboard.writeText(copy.dataset.copy);
       copy.textContent = 'Copiado';
       setTimeout(() => { copy.textContent = 'Copiar'; }, 1200);
     });
-    databaseDetailsSlot.querySelectorAll('[data-detail-connection]').forEach(btn => btn.onclick = async () => {
-      const info = await api(`/api/databases/${btn.dataset.detailConnection}/connection`);
-      detailConnectionSlot.innerHTML = connectionPanel(info);
-      bindCopy(detailConnectionSlot);
-    });
-    databaseDetailsSlot.querySelectorAll('[data-detail-sessions]').forEach(btn => btn.onclick = () => {
-      bindDatabaseSessionsPanel(db, databaseDetailsSlot.querySelector('#detailSessionsSlot'));
-    });
-    databaseDetailsSlot.querySelectorAll('[data-detail-primary]').forEach(btn => btn.onclick = async () => {
-      await api(`/api/databases/${btn.dataset.detailPrimary}/mark-primary`, { method:'POST' });
-      databases();
-    });
-    databaseDetailsSlot.querySelectorAll('[data-detail-validate]').forEach(btn => btn.onclick = async () => {
-      try {
-        btn.disabled = true;
-        btn.textContent = 'Validando...';
-        const out = await api(`/api/databases/${btn.dataset.detailValidate}/validate`, { method:'POST' });
-        const health = out.indexHealth;
-        const indexLine = health
-          ? `\nIndices totais: ${health.activeIndexes}/${health.totalIndexes} ativos, ${health.inactiveIndexes} inativos.\nIndices comuns: ${health.activeUserIndexes ?? '-'}/${health.userIndexes ?? '-'} ativos.`
-          : '';
-        const transactionHealth = health?.transactionHealth || health;
-        const transactionLine = transactionHealth
-          ? `\nTransacoes: OIT ${formatInteger(transactionHealth.oldestTransaction)}, OAT ${formatInteger(transactionHealth.oldestActive)}, OST ${formatInteger(transactionHealth.oldestSnapshot)}, Next ${formatInteger(transactionHealth.nextTransaction)}, Sweep ${formatInteger(transactionHealth.sweepInterval)}.`
-          : '';
-        const sizeLine = health?.sizeDropPercent
-          ? `\nQueda de tamanho: ${health.sizeDropPercent}% em relacao ao maior tamanho recente.`
-          : '';
-        await appAlert('Validacao concluida', `gstat -h executado e alerta de indices reavaliado.${indexLine}${transactionLine}${sizeLine}`, health?.severity === 'CRITICAL' ? 'warning' : 'success');
-        databases();
-      } catch (err) {
-        await appAlert('Falha na validacao', err.message, 'danger');
-        btn.disabled = false;
-        btn.textContent = 'Validar';
-      }
-    });
-    databaseDetailsSlot.querySelectorAll('[data-detail-online]').forEach(btn => btn.onclick = async () => {
-      const ok = await appDialog({
-        title: 'Executar gfix -online',
-        message: `Isso vai executar gfix -online no banco ${db.name} (${db.alias}).\n\nUse quando o ERP conecta, mas o banco ficou em modo shutdown/maintenance ou limitado a uma conexao ativa.`,
-        confirmText: 'Executar',
-        cancelText: 'Cancelar',
-        variant: 'warning'
-      });
-      if (!ok) return;
-      try {
-        btn.disabled = true;
-        btn.textContent = 'Executando...';
-        const out = await api(`/api/databases/${btn.dataset.detailOnline}/online`, { method: 'POST' });
-        await appAlert('Banco colocado online', `gfix -online executado.\nLog: ${out.logPath}`, 'success');
-        databases();
-      } catch (err) {
-        await appAlert('Falha no gfix -online', `${err.message}\nLog: ${err.payload?.logPath || 'Nao informado'}`, 'danger');
-        btn.disabled = false;
-        btn.textContent = 'gfix -online';
-      }
-    });
-    databaseDetailsSlot.querySelectorAll('[data-detail-backup]').forEach(btn => btn.onclick = async () => {
-      const token = operationToken();
-      const logPath = logPathFor('backup', db.alias, token);
-      const verbose = renderVerboseBox(detailConnectionSlot, 'Backup em andamento...', logPath);
-      const stopPolling = startLogPolling(logPath, verbose);
-      try {
-        btn.disabled = true;
-        btn.textContent = 'Backup...';
-        const out = await api(`/api/backups/${btn.dataset.detailBackup}/run`, { method:'POST', body: JSON.stringify({ logToken: token }) });
-        stopPolling();
-        await finishVerbose(logPath, verbose, `Backup concluido.\n${JSON.stringify(out, null, 2)}`);
-        const downloadUrl = out?.id ? apiUrl(`/api/backups/${out.id}/download`) : '';
-        if (downloadUrl) {
-          detailConnectionSlot.insertAdjacentHTML('afterbegin', `
-            <div class="alert alert-success mt-3 d-flex align-items-center justify-content-between gap-3 flex-wrap">
-              <div><strong>Backup gerado.</strong><br><span class="small">Arquivo: ${escapeHtml(out.backupPath || '')} - ${formatBytes(out.backupSize || 0)}</span></div>
-              <a class="btn btn-sm btn-success" href="${downloadUrl}">Download do backup</a>
-            </div>`);
-        }
-        setTimeout(() => { databases(); }, 1200);
-      } catch (err) {
-        stopPolling();
-        await finishVerbose(logPath, verbose, `Erro no backup: ${err.message}`, 'danger');
-        btn.disabled = false;
-        btn.textContent = 'Fazer backup';
-      }
-    });
-    databaseDetailsSlot.querySelectorAll('[data-detail-maintenance]').forEach(btn => btn.onclick = async () => {
-      const ok = await appDialog({
-        title: 'Confirmar manutencao automatica',
-        message: 'A manutencao automatica vai colocar o banco em modo manutencao, criar copia de seguranca, gerar GBK, restaurar e substituir o arquivo original pelo restaurado validado.\n\nEm HA primary, suspenda o failover no standby pelo TronSoftOS antes de continuar.\n\nExecute com usuarios fora do sistema. Deseja continuar?',
-        confirmText: 'Executar manutencao',
-        cancelText: 'Cancelar',
-        variant: 'danger'
-      });
-      if (!ok) return;
-      const token = operationToken();
-      const logPath = logPathFor('maintenance', db.alias, token);
-      const verbose = renderVerboseBox(detailConnectionSlot, 'Manutencao automatica em andamento...', logPath);
-      const stopPolling = startLogPolling(logPath, verbose);
-      try {
-        btn.disabled = true;
-        btn.textContent = 'Manutencao...';
-        const out = await api(`/api/databases/${btn.dataset.detailMaintenance}/auto-maintenance`, { method: 'POST', body: JSON.stringify({ logToken: token }) });
-        stopPolling();
-        await finishVerbose(logPath, verbose, `Manutencao concluida.\nTamanho antes: ${formatBytes(out.databaseSizeBefore)}\nTamanho depois: ${formatBytes(out.databaseSizeAfter)}\nBackup: ${out.backupPath}\nCopia anterior: ${out.safetyCopyPath}`);
-        await appAlert('Manutencao concluida', `Tamanho antes: ${formatBytes(out.databaseSizeBefore)}\nTamanho depois: ${formatBytes(out.databaseSizeAfter)}\nBackup: ${out.backupPath}\nCopia anterior: ${out.safetyCopyPath}\nLog: ${out.logPath}`, 'success');
-        databases();
-      } catch (err) {
-        stopPolling();
-        await finishVerbose(logPath, verbose, `Erro na manutencao: ${err.message}`, 'danger');
-        await appAlert('Falha na manutencao', `${err.message}\nLog: ${err.payload?.logPath || 'Nao informado'}\nCopia anterior: ${err.payload?.safetyCopyPath || 'Nao informada'}`, 'danger');
-        btn.disabled = false;
-        btn.textContent = 'Manutencao automatica';
-      }
-    });
-    databaseDetailsSlot.querySelectorAll('[data-detail-disable-indexes]').forEach(btn => btn.onclick = async () => {
-      const ok = await appDialog({
-        title: 'Desativar indices do Firebird',
-        message: `Isso vai colocar o banco ${db.name} (${db.alias}) em manutencao, criar copia fisica de seguranca, desativar indices, gerar GBK, restaurar em um novo FDB com indices inativos e substituir o arquivo original pelo restaurado validado.\n\nUse apenas para manutencao/teste investigativo, com usuarios fora do sistema. O banco pode ficar muito lento ate os indices serem recriados.\n\nDeseja continuar?`,
-        confirmText: 'Executar fluxo',
-        cancelText: 'Cancelar',
-        variant: 'danger'
-      });
-      if (!ok) return;
-      const token = operationToken();
-      const logPath = logPathFor('disable_indexes', db.alias, token);
-      const verbose = renderVerboseBox(detailConnectionSlot, 'Fluxo de banco sem indices em andamento...', logPath);
-      const stopPolling = startLogPolling(logPath, verbose);
-      try {
-        btn.disabled = true;
-        btn.textContent = 'Manutencao...';
-        const out = await api(`/api/databases/${btn.dataset.detailDisableIndexes}/disable-indexes`, { method: 'POST', body: JSON.stringify({ confirmed: true, logToken: token }) });
-        stopPolling();
-        const health = out.indexHealth;
-        await finishVerbose(logPath, verbose, `Fluxo concluido.\nIndices desativados: ${out.disabledIndexes}\nTamanho antes: ${formatBytes(out.databaseSizeBefore)}\nTamanho depois: ${formatBytes(out.databaseSizeAfter)}\nBackup: ${out.backupPath}\nCopia anterior: ${out.safetyCopyPath}`, 'success');
-        await appAlert('Banco restaurado sem indices ativos', `Indices desativados nesta execucao: ${out.disabledIndexes}\nIndices comuns ativos agora: ${health?.activeUserIndexes ?? '-'} de ${health?.userIndexes ?? '-'}\nIndices totais ativos agora: ${health?.activeIndexes ?? '-'} de ${health?.totalIndexes ?? '-'}\nTamanho antes: ${formatBytes(out.databaseSizeBefore)}\nTamanho depois: ${formatBytes(out.databaseSizeAfter)}\nBackup: ${out.backupPath}\nCopia anterior: ${out.safetyCopyPath}\nLog: ${out.logPath}`, 'warning');
-        databases();
-      } catch (err) {
-        stopPolling();
-        await finishVerbose(logPath, verbose, `Erro no fluxo sem indices: ${err.message}`, 'danger');
-        await appAlert('Falha ao executar fluxo sem indices', `${err.message}\nLog: ${err.payload?.logPath || 'Nao informado'}\nCopia anterior: ${err.payload?.safetyCopyPath || 'Nao informada'}`, 'danger');
-        btn.disabled = false;
-        btn.textContent = 'Desativar indices';
-      }
-    });
   });
-  document.querySelectorAll('[data-save-backup]').forEach(b => b.onclick = async () => {
-    const id = b.dataset.saveBackup;
-    const enabled = document.querySelector(`[data-backup-enabled="${id}"]`).checked;
-    const backupFrequencyMinutes = Number(document.querySelector(`[data-backup-frequency="${id}"]`)?.value || 30);
-    const retentionDays = Number(document.querySelector(`[data-backup-retention="${id}"]`)?.value || 30);
-    await api(`/api/databases/${id}/backup-settings`, { method:'PATCH', body: JSON.stringify({ backupEnabled: enabled, backupFrequencyMinutes, retentionDays }) });
-    b.textContent = 'Salvo';
-    setTimeout(() => { databases(); }, 600);
+  root.querySelectorAll('[data-save-backup]').forEach(btn => btn.onclick = async () => {
+    const error = root.querySelector('[data-backup-error]');
+    error.textContent = '';
+    btn.disabled = true;
+    try {
+      await api(`/api/databases/${db.id}/backup-settings`, { method: 'PATCH', body: JSON.stringify({
+        backupEnabled: root.querySelector('[data-backup-enabled]').checked,
+        backupFrequencyMinutes: Number(root.querySelector('[data-backup-frequency]').value || 30),
+        retentionDays: Number(root.querySelector('[data-backup-retention]').value || 30)
+      }) });
+      btn.textContent = 'Salvo';
+      setTimeout(refresh, 600);
+    } catch (err) {
+      error.textContent = err.message;
+      btn.disabled = false;
+    }
   });
+  root.querySelectorAll('[data-detail-primary]').forEach(btn => btn.onclick = async () => {
+    const ok = await appDialog({
+      title: 'Tornar banco de producao',
+      message: `${db.name} (${db.alias}) passa a ser o banco de producao.\n\nO banco de producao atual passa a ser legado, somente leitura. O backup automatico sera ligado neste banco.`,
+      confirmText: 'Tornar producao',
+      variant: 'danger',
+      requireText: db.alias
+    });
+    if (!ok) return;
+    try {
+      btn.disabled = true;
+      await api(`/api/databases/${db.id}/mark-primary`, { method: 'POST' });
+      refresh();
+    } catch (err) {
+      await appAlert('Nao foi possivel trocar o banco de producao', err.message, 'danger');
+      btn.disabled = false;
+    }
+  });
+  root.querySelectorAll('[data-detail-validate]').forEach(btn => btn.onclick = async () => {
+    try {
+      btn.disabled = true;
+      btn.textContent = 'Validando...';
+      const out = await api(`/api/databases/${btn.dataset.detailValidate}/validate`, { method:'POST' });
+      const health = out.indexHealth;
+      const indexLine = health
+        ? `\nIndices totais: ${health.activeIndexes}/${health.totalIndexes} ativos, ${health.inactiveIndexes} inativos.\nIndices comuns: ${health.activeUserIndexes ?? '-'}/${health.userIndexes ?? '-'} ativos.`
+        : '';
+      const transactionHealth = health?.transactionHealth || health;
+      const transactionLine = transactionHealth
+        ? `\nTransacoes: OIT ${formatInteger(transactionHealth.oldestTransaction)}, OAT ${formatInteger(transactionHealth.oldestActive)}, OST ${formatInteger(transactionHealth.oldestSnapshot)}, Next ${formatInteger(transactionHealth.nextTransaction)}, Sweep ${formatInteger(transactionHealth.sweepInterval)}.`
+        : '';
+      const sizeLine = health?.sizeDropPercent
+        ? `\nQueda de tamanho: ${health.sizeDropPercent}% em relacao ao maior tamanho recente.`
+        : '';
+      await appAlert('Validacao concluida', `gstat -h executado e alerta de indices reavaliado.${indexLine}${transactionLine}${sizeLine}`, health?.severity === 'CRITICAL' ? 'warning' : 'success');
+      refresh();
+    } catch (err) {
+      await appAlert('Falha na validacao', err.message, 'danger');
+      btn.disabled = false;
+      btn.textContent = 'Validar';
+    }
+  });
+  root.querySelectorAll('[data-detail-online]').forEach(btn => btn.onclick = async () => {
+    const ok = await appDialog({
+      title: 'Liberar banco bloqueado',
+      message: `Isso vai executar gfix -online no banco ${db.name} (${db.alias}).\n\nUse quando o ERP conecta, mas o banco ficou em modo shutdown/maintenance ou limitado a uma conexao ativa.`,
+      confirmText: 'Executar',
+      cancelText: 'Cancelar',
+      variant: 'warning'
+    });
+    if (!ok) return;
+    try {
+      btn.disabled = true;
+      btn.textContent = 'Executando...';
+      const out = await api(`/api/databases/${btn.dataset.detailOnline}/online`, { method: 'POST' });
+      await appAlert('Banco colocado online', `gfix -online executado.\nLog: ${out.logPath}`, 'success');
+      refresh();
+    } catch (err) {
+      await appAlert('Falha no gfix -online', `${err.message}\nLog: ${err.payload?.logPath || 'Nao informado'}`, 'danger');
+      btn.disabled = false;
+      btn.textContent = 'Liberar';
+    }
+  });
+  root.querySelectorAll('[data-detail-backup]').forEach(btn => btn.onclick = async () => {
+    const token = operationToken();
+    const logPath = logPathFor('backup', db.alias, token);
+    const verbose = renderVerboseBox(operationSlot, 'Backup em andamento...', logPath);
+    const stopPolling = startLogPolling(logPath, verbose);
+    try {
+      btn.disabled = true;
+      btn.textContent = 'Backup...';
+      const out = await api(`/api/backups/${btn.dataset.detailBackup}/run`, { method:'POST', body: JSON.stringify({ logToken: token }) });
+      stopPolling();
+      await finishVerbose(logPath, verbose, `Backup concluido.\n${JSON.stringify(out, null, 2)}`);
+      const downloadUrl = out?.id ? apiUrl(`/api/backups/${out.id}/download`) : '';
+      if (downloadUrl) {
+        operationSlot.insertAdjacentHTML('afterbegin', `
+          <div class="alert alert-success mt-3 d-flex align-items-center justify-content-between gap-3 flex-wrap">
+            <div><strong>Backup gerado.</strong><br><span class="small">Arquivo: ${escapeHtml(out.backupPath || '')} - ${formatBytes(out.backupSize || 0)}</span></div>
+            <a class="btn btn-sm btn-success" href="${downloadUrl}">Download do backup</a>
+          </div>`);
+      }
+      setTimeout(() => { refresh(); }, 1200);
+    } catch (err) {
+      stopPolling();
+      await finishVerbose(logPath, verbose, `Erro no backup: ${err.message}`, 'danger');
+      btn.disabled = false;
+      btn.textContent = 'Fazer backup agora';
+    }
+  });
+  root.querySelectorAll('[data-detail-maintenance]').forEach(btn => btn.onclick = async () => {
+    const connected = await connectedNowText(db);
+    const ok = await appDialog({
+      title: 'Confirmar manutencao automatica',
+      message: 'A manutencao automatica vai colocar o banco em modo manutencao, criar copia de seguranca, gerar GBK, restaurar e substituir o arquivo original pelo restaurado validado.\n\nEm HA primary, suspenda o failover no standby pelo TronSoftOS antes de continuar.\n\nExecute com usuarios fora do sistema. Deseja continuar?' + `\n\n${connected}`,
+      requireText: db.alias,
+      confirmText: 'Executar manutencao',
+      cancelText: 'Cancelar',
+      variant: 'danger'
+    });
+    if (!ok) return;
+    const token = operationToken();
+    const logPath = logPathFor('maintenance', db.alias, token);
+    const verbose = renderVerboseBox(operationSlot, 'Manutencao automatica em andamento...', logPath);
+    const stopPolling = startLogPolling(logPath, verbose);
+    try {
+      btn.disabled = true;
+      btn.textContent = 'Manutencao...';
+      const out = await api(`/api/databases/${btn.dataset.detailMaintenance}/auto-maintenance`, { method: 'POST', body: JSON.stringify({ logToken: token }) });
+      stopPolling();
+      await finishVerbose(logPath, verbose, `Manutencao concluida.\nTamanho antes: ${formatBytes(out.databaseSizeBefore)}\nTamanho depois: ${formatBytes(out.databaseSizeAfter)}\nBackup: ${out.backupPath}\nCopia anterior: ${out.safetyCopyPath}`);
+      await appAlert('Manutencao concluida', `Tamanho antes: ${formatBytes(out.databaseSizeBefore)}\nTamanho depois: ${formatBytes(out.databaseSizeAfter)}\nBackup: ${out.backupPath}\nCopia anterior: ${out.safetyCopyPath}\nLog: ${out.logPath}`, 'success');
+      refresh();
+    } catch (err) {
+      stopPolling();
+      await finishVerbose(logPath, verbose, `Erro na manutencao: ${err.message}`, 'danger');
+      await appAlert('Falha na manutencao', `${err.message}\nLog: ${err.payload?.logPath || 'Nao informado'}\nCopia anterior: ${err.payload?.safetyCopyPath || 'Nao informada'}`, 'danger');
+      btn.disabled = false;
+      btn.textContent = 'Manutencao automatica';
+    }
+  });
+  root.querySelectorAll('[data-detail-disable-indexes]').forEach(btn => btn.onclick = async () => {
+    const connected = await connectedNowText(db);
+    const ok = await appDialog({
+      title: 'Desativar indices do Firebird',
+      message: `Isso vai colocar o banco ${db.name} (${db.alias}) em manutencao, criar copia fisica de seguranca, desativar indices, gerar GBK, restaurar em um novo FDB com indices inativos e substituir o arquivo original pelo restaurado validado.\n\nUse apenas para manutencao/teste investigativo, com usuarios fora do sistema. O banco pode ficar muito lento ate os indices serem recriados.\n\nDeseja continuar?` + `\n\n${connected}`,
+      requireText: db.alias,
+      confirmText: 'Executar fluxo',
+      cancelText: 'Cancelar',
+      variant: 'danger'
+    });
+    if (!ok) return;
+    const token = operationToken();
+    const logPath = logPathFor('disable_indexes', db.alias, token);
+    const verbose = renderVerboseBox(operationSlot, 'Fluxo de banco sem indices em andamento...', logPath);
+    const stopPolling = startLogPolling(logPath, verbose);
+    try {
+      btn.disabled = true;
+      btn.textContent = 'Manutencao...';
+      const out = await api(`/api/databases/${btn.dataset.detailDisableIndexes}/disable-indexes`, { method: 'POST', body: JSON.stringify({ confirmed: true, logToken: token }) });
+      stopPolling();
+      const health = out.indexHealth;
+      await finishVerbose(logPath, verbose, `Fluxo concluido.\nIndices desativados: ${out.disabledIndexes}\nTamanho antes: ${formatBytes(out.databaseSizeBefore)}\nTamanho depois: ${formatBytes(out.databaseSizeAfter)}\nBackup: ${out.backupPath}\nCopia anterior: ${out.safetyCopyPath}`, 'success');
+      await appAlert('Banco restaurado sem indices ativos', `Indices desativados nesta execucao: ${out.disabledIndexes}\nIndices comuns ativos agora: ${health?.activeUserIndexes ?? '-'} de ${health?.userIndexes ?? '-'}\nIndices totais ativos agora: ${health?.activeIndexes ?? '-'} de ${health?.totalIndexes ?? '-'}\nTamanho antes: ${formatBytes(out.databaseSizeBefore)}\nTamanho depois: ${formatBytes(out.databaseSizeAfter)}\nBackup: ${out.backupPath}\nCopia anterior: ${out.safetyCopyPath}\nLog: ${out.logPath}`, 'warning');
+      refresh();
+    } catch (err) {
+      stopPolling();
+      await finishVerbose(logPath, verbose, `Erro no fluxo sem indices: ${err.message}`, 'danger');
+      await appAlert('Falha ao executar fluxo sem indices', `${err.message}\nLog: ${err.payload?.logPath || 'Nao informado'}\nCopia anterior: ${err.payload?.safetyCopyPath || 'Nao informada'}`, 'danger');
+      btn.disabled = false;
+      btn.textContent = 'Desativar indices';
+    }
+  });
+}
+
+async function databasePage(id, tab) {
+  const page = { id, tab };
+  currentDatabasePage = page;
+  content.innerHTML = '<div class="page-header"><h2 class="page-title">Banco</h2></div><div class="text-muted">Carregando...</div>';
+  let context = await loadDatabaseContext();
+  if (currentDatabasePage !== page) return;
+  let db = context.dbs.find(item => item.id === id);
+  if (!db) {
+    currentDatabasePage = null;
+    content.innerHTML = `<div class="page-header"><h2 class="page-title">Banco</h2></div><div class="alert alert-warning">${context.dbsFailed ? 'Nao foi possivel carregar os bancos.' : 'Este banco nao esta mais cadastrado.'}</div><a href="#databases">Voltar para os bancos</a>`;
+    return;
+  }
+  content.innerHTML = `
+    <div class="database-header">
+      <a href="#databases" class="small">&larr; Todos os bancos</a>
+      <div class="d-flex flex-wrap align-items-center gap-3 mt-1" id="databaseHeading"></div>
+      <ul class="nav nav-tabs mt-3" role="tablist">${databaseTabs.map(([key, label]) => `<li class="nav-item" role="presentation"><a class="nav-link" role="tab" data-database-tab="${key}" href="${escapeHtml(databaseHref(id, key))}">${label}</a></li>`).join('')}</ul>
+    </div>
+    <div id="databaseOperationSlot"></div>
+    ${databaseTabs.map(([key]) => `<div role="tabpanel" data-database-panel="${key}" class="hidden mt-3"></div>`).join('')}`;
+  const panel = key => content.querySelector(`[data-database-panel="${key}"]`);
+  const alive = () => currentDatabasePage === page;
+
+  const render = () => {
+    const verdict = databaseVerdictFor(db, context);
+    databaseHeading.innerHTML = `
+      <h2 class="page-title mb-0">${escapeHtml(db.name)}</h2>
+      <span class="badge bg-${verdict.color}">${escapeHtml(verdict.label)}</span>
+      ${db.operationStatus === 'RUNNING' ? operationBadge(db) : ''}
+      ${context.dbs.length > 1 ? `<select id="databaseSwitch" class="form-select form-select-sm w-auto ms-auto" aria-label="Trocar de banco">${context.dbs.map(item => `<option value="${escapeHtml(item.id)}" ${item.id === id ? 'selected' : ''}>${escapeHtml(item.name)} (${escapeHtml(item.alias)})</option>`).join('')}</select>` : ''}`;
+    const picker = document.getElementById('databaseSwitch');
+    if (picker) picker.onchange = () => { location.hash = databaseHref(picker.value, page.tab); };
+    panel('summary').innerHTML = databaseSummaryPanel(db, context);
+    panel('backups').innerHTML = databaseBackupsPanel(db, context);
+    panel('maintenance').innerHTML = databaseMaintenancePanel(db, context);
+    bindDatabaseActions(content, db, databaseOperationSlot, refresh);
+  };
+
+  const refresh = async () => {
+    const next = await loadDatabaseContext();
+    if (!alive()) return;
+    const updated = next.dbs.find(item => item.id === id);
+    if (!updated) return;
+    context = next;
+    db = updated;
+    render();
+    if (page.tab === 'backups') loadBackups();
+  };
+
+  const loadBackups = async () => {
+    const slot = document.getElementById('databaseBackupList');
+    try {
+      const jobs = await api(`/api/backups?databaseId=${encodeURIComponent(id)}`);
+      if (slot?.isConnected) slot.innerHTML = databaseBackupRows(jobs);
+    } catch (err) {
+      if (slot?.isConnected) slot.innerHTML = `<div class="card-body text-danger">${escapeHtml(err.message)}</div>`;
+    }
+  };
+
+  const loadTransactions = () => {
+    const slot = panel('transactions');
+    if (!slot.innerHTML) slot.innerHTML = '<div class="text-muted">Consultando o Firebird...</div>';
+    pollDatabasePanel(slot, 30_000, async () => {
+      const data = await api(`/api/databases/${id}/transactions`);
+      const open = slot.querySelector('details')?.open;
+      const html = `${transactionsPanel(data)}<div class="text-muted small mb-3">Lido em ${escapeHtml(formatDateTime(data.collectedAt))}. Atualiza a cada 30 segundos.</div>`;
+      return () => {
+        slot.innerHTML = html;
+        if (open) slot.querySelector('details').open = true;
+      };
+    });
+  };
+
+  page.showTab = key => {
+    stopDatabaseConnectionsPolling();
+    page.tab = key;
+    content.querySelectorAll('[data-database-tab]').forEach(link => {
+      const selected = link.dataset.databaseTab === key;
+      link.classList.toggle('active', selected);
+      link.setAttribute('aria-selected', String(selected));
+    });
+    content.querySelectorAll('[data-database-panel]').forEach(item => item.classList.toggle('hidden', item.dataset.databasePanel !== key));
+    if (key === 'transactions') loadTransactions();
+    if (key === 'sessions') bindDatabaseSessionsPanel(db, panel('sessions'));
+    if (key === 'backups') loadBackups();
+  };
+
+  render();
+  page.showTab(page.tab);
+}
+
+function pollDatabasePanel(slot, interval, load) {
+  let loading = false;
+  const refresh = async () => {
+    if (loading || !slot.isConnected) return;
+    loading = true;
+    try {
+      const apply = await load();
+      if (slot.isConnected) apply();
+    } catch (err) {
+      if (slot.isConnected) slot.innerHTML = `<div class="alert alert-warning">Nao foi possivel ler agora: ${escapeHtml(err.message)}</div>`;
+    } finally {
+      loading = false;
+    }
+  };
+  refresh();
+  activeDatabaseConnectionsTimer = setInterval(refresh, interval);
 }
 
 async function uploads() {
@@ -1547,6 +1598,13 @@ function queryFromFilters(ids) {
   return params.toString();
 }
 
+function alertDatabaseLink(alert) {
+  const id = alert?.details?.databaseId;
+  if (!id || currentUser?.role === 'CONSULTA') return '';
+  const tab = alert.details.kind === 'FIREBIRD_TRANSACTION_GAP' ? 'transactions' : 'summary';
+  return `<div class="mt-1"><a href="${escapeHtml(databaseHref(id, tab))}">${tab === 'transactions' ? 'Ver quem segura o gap' : 'Abrir o banco'}</a></div>`;
+}
+
 async function alerts() {
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
   const status = params.get('status') || 'active';
@@ -1567,7 +1625,7 @@ async function alerts() {
         const details = alertDetailsText(a);
         return `<tr>
         <td><span class="badge bg-${alertSeverityClass(a.severity)}">${escapeHtml(a.severity)}</span></td>
-        <td>${escapeHtml(a.message)}${details ? `<div class="text-muted small mt-1">${escapeHtml(details)}</div>` : ''}</td>
+        <td>${escapeHtml(a.message)}${details ? `<div class="text-muted small mt-1">${escapeHtml(details)}</div>` : ''}${alertDatabaseLink(a)}</td>
         <td>${escapeHtml(a.type)}</td>
         <td>${new Date(a.createdAt).toLocaleString()}</td>
         <td>${a.resolved ? 'Resolvido' : 'Ativo'}</td>
@@ -1770,12 +1828,16 @@ async function preflight() {
 async function route() {
   stopDatabaseConnectionsPolling();
   const hash = location.hash || '#dashboard';
+  const databaseRoute = parseDatabaseRoute(hash);
+  if (databaseRoute && currentDatabasePage?.id === databaseRoute.id && currentDatabasePage.showTab) return currentDatabasePage.showTab(databaseRoute.tab);
+  currentDatabasePage = null;
   const baseHash = hash.split('?')[0];
   try {
     if (currentUser?.role === 'CONSULTA' && !['#dashboard', '#alerts', '#preflight'].includes(baseHash)) {
       location.hash = '#dashboard';
       return dashboard();
     }
+    if (databaseRoute) return await databasePage(databaseRoute.id, databaseRoute.tab);
     if (baseHash === '#databases') return databases();
     if (baseHash === '#uploads') return uploads();
     if (baseHash === '#backups') return backups();

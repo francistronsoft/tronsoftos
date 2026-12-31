@@ -16,6 +16,8 @@ import { audit } from './audit.js';
 import { AsyncProbeCache } from './async-probe-cache.js';
 import { validateBackupFilename, releasePreparedRestore, claimPreparedRestore, restorePreparationMessage } from './restore-upload-policy.js';
 import { connectionSummaryFromSnapshot, connectionSnapshotMaxAgeMs } from './connection-snapshot.js';
+import { analyzeTransactionHolders, parseTransactionHolders, transactionHoldersSql } from './transaction-holders.js';
+import { gapMetricScope, loadMetricHistory } from './metric-history.js';
 import { databaseCompanyIdentity, databaseDiagnostics, runPreflight } from './preflight.js';
 import { docker, dockerExec } from './shell.js';
 import {
@@ -54,6 +56,7 @@ const runningBackupTtlMinutes = Number.isFinite(configuredRunningBackupTtlMinute
 const runningBackupTtlMs = runningBackupTtlMinutes * 60 * 1000;
 const firebirdHealthCache = new AsyncProbeCache({ ttlMs: firebirdHealthCacheMs, staleMs: firebirdHealthStaleMs });
 const firebirdAttachmentsCache = new AsyncProbeCache({ ttlMs: firebirdAttachmentsCacheMs, staleMs: firebirdAttachmentsCacheMs * 2 });
+const transactionHoldersCache = new AsyncProbeCache({ ttlMs: 15_000 });
 const databaseDiagnosticsCache = new AsyncProbeCache({ ttlMs: firebirdHealthCacheMs, staleMs: firebirdHealthStaleMs });
 
 function normalizeBackupMinutes(value, fallback, min = 1, max = 10080) {
@@ -550,11 +553,13 @@ function invalidateFirebirdProbeCaches(db) {
   if (!db) {
     firebirdHealthCache.invalidate();
     firebirdAttachmentsCache.invalidate();
+    transactionHoldersCache.invalidate();
     return;
   }
   const key = firebirdProbeCacheKey(db);
   firebirdHealthCache.invalidate(key);
   firebirdAttachmentsCache.invalidate(key);
+  transactionHoldersCache.invalidate(key);
 }
 
 async function collectFirebirdAttachmentsForDatabase(db) {
@@ -610,6 +615,31 @@ async function firebirdAttachmentsForDatabase(db, options = {}) {
     () => collectFirebirdAttachmentsForDatabase(db),
     options
   );
+}
+
+async function collectTransactionHolders(db) {
+  const databasePath = effectiveDatabasePath(db);
+  const cmd = [
+    `run_with_timeout() { ${firebirdTimeoutSecondsCommand()}; };`,
+    `printf %s ${shQuote(`${transactionHoldersSql}\n`)}`,
+    '|',
+    'run_with_timeout',
+    shQuote(`${firebirdToolBin()}/isql`),
+    '-q',
+    '-user SYSDBA',
+    `-password ${shQuote(process.env.FIREBIRD_PASSWORD || 'masterkey')}`,
+    shQuote(firebirdDbConnect(databasePath))
+  ].join(' ');
+  const out = await runFirebirdShellScript(cmd, (firebirdQueryTimeoutSeconds + 15) * 1000, 'monitor');
+  const parsed = parseTransactionHolders(out.stdout);
+  return {
+    databaseId: db.id,
+    databaseName: db.name,
+    collectedAt: new Date().toISOString(),
+    health: parsed.health,
+    transactionGap: classifyTransactionHealth(parsed.health),
+    ...analyzeTransactionHolders(parsed)
+  };
 }
 
 const criticalIndexTables = [
@@ -683,7 +713,8 @@ function classifyTransactionHealth(health) {
   const oldestActive = Number(health?.oldestActive);
   const oldestSnapshot = Number(health?.oldestSnapshot);
   const nextTransaction = Number(health?.nextTransaction);
-  if (!Number.isFinite(oldestTransaction) || !Number.isFinite(nextTransaction)) {
+  // Leitura ausente (null) nao e zero.
+  if ((health?.oldestTransaction ?? null) === null || (health?.nextTransaction ?? null) === null || !Number.isFinite(oldestTransaction) || !Number.isFinite(nextTransaction)) {
     return { severity: 'OK', gap: null, activeGap: null, snapshotGap: null, warningThreshold: transactionGapThreshold('TRONFIRE_TRANSACTION_GAP_WARNING', 500000), criticalThreshold: transactionGapThreshold('TRONFIRE_TRANSACTION_GAP_CRITICAL', 1000000) };
   }
   const warningThreshold = transactionGapThreshold('TRONFIRE_TRANSACTION_GAP_WARNING', 500000);
@@ -800,6 +831,7 @@ async function collectIndexHealthForDatabase(db) {
   const classification = classifyIndexHealth(summary);
   const sizeTrend = await databaseSizeTrend(db, databaseFileSizeBytes(databasePath));
   const checkedAt = new Date().toISOString();
+  await recordTransactionGap(db, transactionHealth);
   return {
     databaseId: db.id,
     databaseName: db.name,
@@ -830,6 +862,19 @@ async function collectIndexHealthForDatabase(db) {
     checkedAt,
     tables: summary.tables
   };
+}
+
+// Usa a tabela de metricas existente (valor em fileSizeBytes) para nao exigir migracao.
+const lastGapRecord = new Map();
+async function recordTransactionGap(db, transactionHealth) {
+  const { gap } = classifyTransactionHealth(transactionHealth);
+  if (gap === null || Date.now() - (lastGapRecord.get(db.id) || 0) < 5 * 60_000) return;
+  lastGapRecord.set(db.id, Date.now());
+  try {
+    await prisma.metricSnapshot.create({ data: { scope: gapMetricScope, target: db.alias, databaseId: db.id, fileSizeBytes: BigInt(gap) } });
+  } catch (err) {
+    app.log.warn({ err }, 'historico do gap nao gravado');
+  }
 }
 
 async function indexHealthForDatabase(db, options = {}) {
@@ -936,6 +981,7 @@ async function refreshInactiveIndexAlert(db, options = {}) {
 async function refreshTransactionGapAlert(db, health) {
   const type = `FIREBIRD_TRANSACTION_GAP_${db.alias}`;
   const transactionGap = health.transactionGap || classifyTransactionHealth(health.transactionHealth || health);
+  if (transactionGap && transactionGap.gap === null) return; // Sem leitura: mantem o alerta como esta.
   if (!transactionGap || transactionGap.severity === 'OK') {
     await resolveActiveAlertsByType(type);
     return;
@@ -1144,9 +1190,10 @@ async function loadDashboardMetrics(range = 'day') {
   const since = metricRangeStart(range);
   const metrics = await prisma.metricSnapshot.findMany({
     where: { createdAt: { gte: since } },
-    orderBy: { createdAt: 'asc' },
+    orderBy: { createdAt: 'desc' }, // As mais recentes: com 'asc' o limite devolvia so o inicio do periodo.
     take: 5000
   });
+  metrics.reverse();
   const latest = new Map();
   for (const metric of metrics) latest.set(metricKey(metric), metric);
   return serializeBigInts({
@@ -1756,13 +1803,20 @@ app.get('/api/settings/google-drive/oauth/callback', async (req, reply) => {
   reply.type('text/html; charset=utf-8').send('<!doctype html><meta charset="utf-8"><title>TronFire</title><body style="font-family:Arial,sans-serif;margin:40px"><h2>Google Drive gerenciado pelo TronSoftOS</h2><p>Configure o backup em nuvem no painel TronSoftOS.</p></body>');
 });
 
-app.get('/api/preflight', { preHandler: requireAuth }, async () => runPreflight());
+app.get('/api/preflight', { preHandler: requireAuth }, async () => {
+  const result = await runPreflight();
+  return {
+    ...result,
+    databases: (result.databases || []).map(item => ({ ...item, transactionGap: classifyTransactionHealth(item.transactionHealth) }))
+  };
+});
 
-app.get('/api/dashboard', { preHandler: requireAuth }, async (req) => {
+async function databaseDashboard() {
   const [dbsResult, backupsResult, metricsResult] = await Promise.allSettled([
     prisma.managedDatabase.findMany({ orderBy: [{ isPrimary: 'desc' }, { name: 'asc' }] }),
-    prisma.backupJob.findMany({ orderBy: { createdAt: 'desc' }, take: 5, include: { database: true } }),
-    loadDashboardMetrics(reqQueryRange(req))
+    prisma.backupJob.findMany({ orderBy: { createdAt: 'desc' }, take: 40, include: { database: true } }),
+    // Os graficos usam /api/metrics/history; aqui basta a ultima leitura de cada item.
+    loadDashboardMetrics('day').then(result => ({ ...result, series: [] }))
   ]);
   const dbs = dbsResult.status === 'fulfilled' ? dbsResult.value : [];
   const backups = backupsResult.status === 'fulfilled' ? backupsResult.value : [];
@@ -1786,7 +1840,7 @@ app.get('/api/dashboard', { preHandler: requireAuth }, async (req) => {
     checkedAt: new Date().toISOString(),
     error: shellErrorText(err)
   })));
-  const activeAlerts = await prisma.alert.findMany({ where: { resolved: false }, orderBy: { createdAt: 'desc' }, take: 5 }).catch(() => []);
+  const activeAlerts = await prisma.alert.findMany({ where: { resolved: false }, orderBy: { createdAt: 'desc' }, take: 50 }).catch(() => []);
   const productionDatabase = dbs.find(db => db.isPrimary) || dbs.find(db => db.type === 'PRODUCAO') || null;
   let productionConnections = null;
   if (productionDatabase) {
@@ -1813,11 +1867,29 @@ app.get('/api/dashboard', { preHandler: requireAuth }, async (req) => {
     indexHealth,
     ha: { deploymentMode, nodeRole }
   };
+}
+
+app.get('/api/dashboard', { preHandler: requireAuth }, databaseDashboard);
+
+app.get('/api/internal/dashboard', async (req) => {
+  assertInternalTronsoftos(req);
+  return databaseDashboard();
+});
+
+app.get('/api/internal/metrics/history', async (req) => {
+  assertInternalTronsoftos(req);
+  return loadMetricHistory(prisma, { range: reqQueryRange(req), database: null });
 });
 
 function reqQueryRange(req) {
   return ['day', 'week', 'month'].includes(req?.query?.range) ? req.query.range : 'day';
 }
+
+app.get('/api/metrics/history', { preHandler: requireAuth }, async (req) => {
+  const databaseId = String(req.query?.databaseId || '');
+  const database = databaseId ? await prisma.managedDatabase.findUnique({ where: { id: databaseId } }) : null;
+  return loadMetricHistory(prisma, { range: reqQueryRange(req), database });
+});
 
 app.get('/api/metrics/dashboard', { preHandler: requireAuth }, async (req) => loadDashboardMetrics(reqQueryRange(req)));
 
@@ -2067,6 +2139,11 @@ app.get('/api/databases/:id/connection', { preHandler: requireOperator }, async 
 app.get('/api/databases/:id/connections', { preHandler: requireOperator }, async (req) => {
   const db = await prisma.managedDatabase.findUniqueOrThrow({ where: { id: req.params.id } });
   return firebirdAttachmentsForDatabase(db);
+});
+
+app.get('/api/databases/:id/transactions', { preHandler: requireOperator }, async (req) => {
+  const db = await prisma.managedDatabase.findUniqueOrThrow({ where: { id: req.params.id } });
+  return transactionHoldersCache.get(firebirdProbeCacheKey(db), () => collectTransactionHolders(db), { allowStale: false });
 });
 
 app.get('/api/databases/:id/connections/history', { preHandler: requireOperator }, async (req) => {
@@ -2535,8 +2612,9 @@ app.post('/api/backups/:databaseId/run', { preHandler: requireOperator }, async 
   }
 });
 
-app.get('/api/backups', { preHandler: requireOperator }, async () => {
-  const jobs = await prisma.backupJob.findMany({ include: { database: true }, orderBy: { createdAt: 'desc' }, take: 50 });
+app.get('/api/backups', { preHandler: requireOperator }, async (req) => {
+  const databaseId = String(req.query?.databaseId || '');
+  const jobs = await prisma.backupJob.findMany({ ...(databaseId ? { where: { databaseId } } : {}), include: { database: true }, orderBy: { createdAt: 'desc' }, take: 50 });
   return jobs.map(j => ({ ...j, backupSize: j.backupSize?.toString(), validation: backupValidationStatus(j) }));
 });
 

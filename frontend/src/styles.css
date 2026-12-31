@@ -78,3 +78,33 @@ select {
 .theme-dark .shadow-soft {
   box-shadow: 0 18px 45px rgb(0 0 0 / 0.22);
 }
+
+/* Graficos de historico (mesmo desenho do painel do banco) */
+.hist { --hist-s1: #2a78d6; --hist-s2: #eb6834; --hist-s3: #1baf7a; --hist-bg: #fbfcfe; --hist-grid: #e6ebf1; --hist-ink: #64748b; }
+.theme-dark .hist { --hist-s1: #3987e5; --hist-s2: #d95926; --hist-s3: #199e70; --hist-bg: #0f172a; --hist-grid: #263449; --hist-ink: #94a3b8; }
+.hist-s1 { --tone: var(--hist-s1); }
+.hist-s2 { --tone: var(--hist-s2); }
+.hist-s3 { --tone: var(--hist-s3); }
+.hist-chart { width: 100%; height: auto; display: block; background: var(--hist-bg); border-radius: 4px; }
+.hist-chart text { fill: var(--hist-ink); font-size: 11px; }
+.hist-chart .hist-y { text-anchor: end; }
+.hist-grid { stroke: var(--hist-grid); }
+.hist-limit { stroke: var(--hist-ink); stroke-dasharray: 4 4; }
+.hist-line { fill: none; stroke: var(--tone); stroke-width: 2; stroke-linejoin: round; }
+.hist-band { fill: var(--tone); opacity: 0.16; }
+.hist-peak { fill: var(--tone); stroke: var(--hist-bg); stroke-width: 2; }
+.hist-hit rect { fill: transparent; }
+.hist-hit line { stroke: var(--hist-ink); opacity: 0; pointer-events: none; }
+.hist-hit:hover line { opacity: 1; }
+.hist-key { display: inline-block; width: 10px; height: 10px; margin-right: 0.3rem; border-radius: 2px; background: var(--tone); }
+.hist-readout { min-height: 1.2rem; margin: 0.35rem 0; color: var(--hist-ink); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.hist-stats { display: grid; gap: 0.2rem; font-size: 0.8rem; }
+.hist-stats > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 1rem; }
+.hist-stats .text-muted { color: var(--hist-ink); }
+.hist-empty { display: grid; min-height: 190px; place-items: center; color: var(--hist-ink); font-size: 0.85rem; text-align: center; }
+.theme-dark .bg-red-50 { background-color: #3b1219 !important; }
+.theme-dark .bg-amber-50 { background-color: #33240c !important; }
+.theme-dark .bg-green-50 { background-color: #0d2a1a !important; }
+.theme-dark .text-red-800, .theme-dark .text-red-700 { color: #fca5a5 !important; }
+.theme-dark .text-amber-800, .theme-dark .text-amber-700 { color: #fcd34d !important; }
+.theme-dark .text-green-700 { color: #86efac !important; }

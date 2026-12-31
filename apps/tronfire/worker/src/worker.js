@@ -2,6 +2,7 @@ import 'dotenv/config';
 import cron from 'node-cron';
 import { backupValidationFailurePolicy } from './validation-failure-policy.js';
 import { memoryAlertPolicy } from './memory-alert-policy.js';
+import { diskAlertPolicy } from './disk-alert-policy.js';
 import { cleanupBackupLogs } from './backup-log-retention.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -684,6 +685,12 @@ async function resolveActiveAlertsByType(type) {
   });
 }
 
+async function applyDiskAlert(suffix, usedPercent, place = '') {
+  const { open, resolve } = diskAlertPolicy(suffix, usedPercent);
+  for (const type of resolve) await resolveActiveAlertsByType(type);
+  if (open) await createAlertOnce(open.type, open.severity, `Disco ${open.label}${place}: ${usedPercent}% usado`);
+}
+
 async function applyMemoryAlert(prefix, label, memoryPercent) {
   const { open, resolve } = memoryAlertPolicy(prefix, memoryPercent);
   for (const type of resolve) await resolveActiveAlertsByType(type);
@@ -1129,11 +1136,7 @@ async function collectDiskMetrics() {
           diskUsedPercent: usedPercent
         }
       });
-      if (usedPercent >= 95) {
-        await createAlertOnce(`DISK_CRITICAL_${mount}`, 'CRITICAL', `Disco critico em ${mount}: ${usedPercent}% usado`);
-      } else if (usedPercent >= 85) {
-        await createAlertOnce(`DISK_WARNING_${mount}`, 'WARNING', `Disco em atencao em ${mount}: ${usedPercent}% usado`);
-      }
+      await applyDiskAlert(`_${mount}`, usedPercent, ` em ${mount}`);
     }
   } catch (err) {
     console.error('[worker] disk metrics error', err.message);
@@ -1829,9 +1832,7 @@ async function runScheduledSweepsFromCron() {
 async function checkDisk() {
   try {
     const { stdout } = await localExec(['sh','-lc',"df -P /firebird/data | awk 'NR==2 {print $5}' | tr -d '%'"]);
-    const used = Number(stdout.trim());
-    if (used >= 95) await createAlertOnce('DISK_CRITICAL', 'CRITICAL', `Disco critico: ${used}% usado`);
-    else if (used >= 85) await createAlertOnce('DISK_WARNING', 'WARNING', `Disco em atencao: ${used}% usado`);
+    await applyDiskAlert('', stdout.trim() === '' ? null : Number(stdout.trim()));
   } catch (err) { console.error('[worker] disk check error', err.message); }
 }
 

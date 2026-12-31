@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
@@ -17,6 +17,7 @@ import {
   LayoutDashboard,
   LogIn,
   LogOut,
+  Menu,
   Moon,
   Network,
   Play,
@@ -34,21 +35,16 @@ import {
   Trash2,
   Utensils,
   UploadCloud,
+  X,
   XCircle
 } from 'lucide-react';
 import {
-  Area,
-  AreaChart,
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
   YAxis
 } from 'recharts';
 import ReactFlow, { Background, Controls, Handle, Position } from 'reactflow';
 import 'reactflow/dist/style.css';
+import { historyChart } from '../../apps/tronfire/frontend/dashboard-view.mjs?v=0.1.160';
+import { attentionList, hostCharts, hostReadings, mainCards } from './dashboard-model.mjs';
 
 const navItems = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -58,8 +54,8 @@ const navItems = [
   { id: 'backups', label: 'Google Drive', icon: UploadCloud },
   { id: 'drive', label: 'Compartilhamento', icon: HardDrive },
   { id: 'cloudflare', label: 'Cloudflare', icon: Cloud },
-  { id: 'updates', label: 'Atualizacoes', icon: RefreshCw },
-  { id: 'maintenance', label: 'Manutencao', icon: Power }
+  { id: 'updates', label: 'Atualizações', icon: RefreshCw },
+  { id: 'maintenance', label: 'Manutenção', icon: Power }
 ];
 
 const fallbackDashboard = {
@@ -184,11 +180,6 @@ function formatBytesValue(value) {
 function formatPercent(value) {
   const current = Number(value);
   return Number.isFinite(current) ? `${current.toFixed(1)}%` : '-';
-}
-
-function formatTemperature(value) {
-  const current = Number(value);
-  return Number.isFinite(current) ? `${current.toFixed(1)} °C` : '-';
 }
 
 function formatDateTime(value) {
@@ -369,7 +360,7 @@ function Topology({ dashboard }) {
     { id: 'vip', type: 'service', position: { x: 250, y: 40 }, data: { label: 'VIP', detail: cluster.vip || 'nao configurado' } },
     { id: 'primary', type: 'service', position: { x: 480, y: 0 }, data: { label: cluster.nodeName || 'Servidor', detail: cluster.nodeRole || 'primary' } },
     { id: 'standby', type: 'service', position: { x: 480, y: 110 }, data: { label: 'Standby', detail: cluster.mode === 'ha' ? 'aguardando sync' : 'desativado' } },
-    { id: 'firebird', type: 'service', position: { x: 700, y: 0 }, data: { label: 'Firebird Host', detail: '2.5.9 / porta 3050' } },
+    { id: 'firebird', type: 'service', position: { x: 700, y: 0 }, data: { label: 'Firebird Host', detail: 'porta 3050' } },
     { id: 'tronfire', type: 'service', position: { x: 920, y: 0 }, data: { label: 'TronFire', detail: tronfire?.status || 'unknown' } },
     { id: 'backup', type: 'service', position: { x: 920, y: 110 }, data: { label: 'Google Drive', detail: driveDetail } }
   ];
@@ -391,7 +382,138 @@ function Topology({ dashboard }) {
   );
 }
 
-function DashboardView({ dashboard }) {
+const nodeModeTexts = {
+  ha: ['H.A.', 'Nó com Alta disponibilidade'],
+  simple: ['SIMPLES', 'Nó sem Alta disponibilidade']
+};
+
+function nodeModeText(mode) {
+  return nodeModeTexts[String(mode || '').toLowerCase()] || [mode ? String(mode).toUpperCase() : 'CARREGANDO', ''];
+}
+
+function AttentionPanel({ items, loading, onOpen }) {
+  const [showAll, setShowAll] = useState(false);
+  if (loading && !items.length) {
+    return <div className="rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm text-slate-500 shadow-soft">Verificando o servidor...</div>;
+  }
+  if (!items.length) {
+    return (
+      <div className="flex items-center gap-2 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm font-medium text-green-700">
+        <CheckCircle2 className="h-4 w-4 shrink-0" />
+        Tudo certo: nenhum alerta aberto.
+      </div>
+    );
+  }
+  const shown = showAll ? items : items.slice(0, 5);
+  return (
+    <Card title={`Precisa de atenção (${items.length})`} icon={AlertTriangle}>
+      <ul className="grid gap-2">
+        {shown.map(item => {
+          const critical = item.level === 'critical';
+          return (
+            <li key={item.key} className={`flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border px-3 py-2 text-sm ${critical ? 'border-red-200 bg-red-50 text-red-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
+              <span className="shrink-0 text-xs font-semibold uppercase">{critical ? 'Crítico' : 'Atenção'}</span>
+              <span className="min-w-0 flex-1 basis-56 break-words">{item.text}</span>
+              {item.age ? <span className="shrink-0 text-xs opacity-80">há {item.age}</span> : null}
+              {item.destination ? (
+                <button type="button" onClick={() => onOpen(item.destination)} className="shrink-0 rounded-md border border-current px-2.5 py-1 text-xs font-medium hover:opacity-75">
+                  {item.destination.label}
+                </button>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      {items.length > 5 ? (
+        <button type="button" onClick={() => setShowAll(!showAll)} className="mt-3 text-sm font-medium text-sky-700 hover:underline">
+          {showAll ? 'Mostrar menos' : `Mostrar os outros ${items.length - 5}`}
+        </button>
+      ) : null}
+    </Card>
+  );
+}
+
+const mainCardIcons = { firebird: Database, backup: Save, drive: Cloud, disk: HardDrive };
+
+function MainCard({ card, loading, onOpen }) {
+  const Icon = mainCardIcons[card.id];
+  const problem = !loading && (card.level === 'critical' || card.level === 'warning');
+  const border = !problem ? 'border-slate-200' : card.level === 'critical' ? 'border-red-500' : 'border-amber-500';
+  return (
+    <button type="button" onClick={() => onOpen(card.destination)} className={`flex flex-col items-stretch justify-start rounded-lg border bg-white p-4 text-left shadow-soft transition hover:border-sky-400 focus:outline-none focus:ring-2 focus:ring-sky-300 ${border}`}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="flex items-center gap-2 text-xs font-medium uppercase text-slate-500"><Icon className="h-4 w-4" />{card.title}</span>
+        {problem ? <span className={`rounded px-2 py-0.5 text-xs font-semibold ${card.level === 'critical' ? 'bg-red-50 text-red-800' : 'bg-amber-50 text-amber-800'}`}>{card.level === 'critical' ? 'Crítico' : 'Atenção'}</span> : null}
+      </div>
+      <div className={`mt-2 text-2xl font-semibold ${loading || card.level === 'unknown' ? 'text-slate-500' : 'text-slate-950'}`}>{loading ? 'Lendo...' : card.value}</div>
+      <div className="mt-1 min-h-5 break-words text-sm text-slate-500">{loading ? '' : card.detail}</div>
+    </button>
+  );
+}
+
+const historyRanges = [['day', '24 horas'], ['week', '7 dias'], ['month', '30 dias']];
+
+function HostHistory({ systemMetrics }) {
+  const [range, setRange] = useState('day');
+  const [width, setWidth] = useState(0);
+  const container = useRef(null);
+  const historyQuery = useQuery({
+    queryKey: ['metrics-history', range],
+    queryFn: () => api(`/api/metrics/history?range=${range}`),
+    refetchInterval: 5 * 60_000,
+    retry: 1
+  });
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setWidth(Math.round(entry.contentRect.width)));
+    observer.observe(container.current);
+    return () => observer.disconnect();
+  }, []);
+  // Duas colunas a partir de 900 px, como na grade abaixo; 34 = borda e margem interna do cartao.
+  const columns = width >= 900 ? 2 : 1;
+  const chartWidth = Math.max(260, Math.round((width - (columns - 1) * 20) / columns) - 34);
+  const latest = hostReadings(systemMetrics);
+  // Montado so quando os dados mudam, para o texto sob o mouse nao voltar a cada 8 segundos.
+  const charts = useMemo(() => historyQuery.data && width ? hostCharts.map(chart => historyChart(chart, historyQuery.data, chartWidth, latest)) : null,
+    [historyQuery.data, width, chartWidth, latest.hostCpu, latest.hostMem, latest.hostDisk, latest.hostTemp]);
+  const showReading = event => {
+    const hit = event.target.closest?.('[data-hist-readout]');
+    if (hit) hit.closest('[data-host-chart]').querySelector('.hist-readout').textContent = hit.dataset.histReadout;
+  };
+  return (
+    <section ref={container} className="hist space-y-3">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-900">Histórico do servidor</h2>
+          <div className="text-xs text-slate-500">Linha: média. Faixa clara: máxima. Ponto: pico do período.</div>
+        </div>
+        <div className="inline-flex rounded-md border border-slate-200 bg-white p-1" role="group" aria-label="Período dos gráficos">
+          {historyRanges.map(([id, label]) => (
+            <button key={id} type="button" aria-pressed={range === id} onClick={() => setRange(id)} className={`rounded px-3 py-1.5 text-sm font-medium ${range === id ? 'bg-sky-600 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>{label}</button>
+          ))}
+        </div>
+      </div>
+      <div className="grid gap-5" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }} onPointerOver={showReading} onPointerDown={showReading}>
+        {hostCharts.map((chart, index) => (
+          <Card key={chart.title} title={chart.title} icon={index ? Thermometer : Gauge}>
+            {charts
+              ? <div data-host-chart dangerouslySetInnerHTML={{ __html: charts[index] }} />
+              : <div className="hist-empty">{historyQuery.isError ? 'Não foi possível carregar o histórico.' : 'Carregando...'}</div>}
+          </Card>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function DashboardView({ dashboard, loading, onOpen }) {
+  const databaseQuery = useQuery({
+    queryKey: ['dashboard-database'],
+    queryFn: () => api('/api/dashboard/database'),
+    refetchInterval: 60_000,
+    retry: 1
+  });
+  // Uma falha na consulta nao pode deixar a leitura anterior parecendo atual.
+  const database = databaseQuery.isError ? null : databaseQuery.data || null;
   const troncomandaApp = (dashboard.apps || []).find(app => app.name === 'troncomanda') || {};
   const troncomandaContainers = troncomandaApp.containers || [];
   const onlineContainers = troncomandaContainers.filter(container => container.status === 'running').length;
@@ -434,47 +556,28 @@ function DashboardView({ dashboard }) {
     || (left?.commit && right?.commit && left.commit !== right.commit)
     || (left?.version && right?.version && left.version !== right.version)
   );
-  const hostMetrics = dashboard.systemMetrics || {};
-  const hostLatest = (hostMetrics.latest || []).find(metric => metric.scope === 'HOST' && metric.target) || {};
-  const hardwareSeries = (hostMetrics.series || [])
-    .filter(metric => metric.scope === 'HOST' && metric.target)
-    .map(metric => ({
-      time: new Date(metric.createdAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
-      cpu: Number(metric.cpuPercent ?? 0),
-      memory: Number(metric.memoryPercent ?? 0),
-      disk: Number(metric.diskUsedPercent ?? 0),
-      temperature: metric.temperatureCelsius === null || metric.temperatureCelsius === undefined ? null : Number(metric.temperatureCelsius)
-    }));
-  const temperatureValue = Number(hostLatest.temperatureCelsius);
-  const temperatureTone = Number.isFinite(temperatureValue)
-    ? temperatureValue >= 85 ? 'red' : temperatureValue >= 70 ? 'amber' : 'green'
-    : 'slate';
-  const driveQuota = dashboard.backups?.quota;
-  const driveUsageValue = driveQuota?.ok === false
-    ? 'falha'
-    : driveQuota
-      ? `${formatBytes(driveQuota.used)} usado`
-      : 'pendente';
-  const driveUsageDetail = driveQuota?.ok === false
-    ? driveQuota.error || 'falha ao consultar quota'
-    : driveQuota
-      ? `${formatBytes(driveQuota.free)} livre de ${formatBytes(driveQuota.total)} (${driveQuota.percentUsed}% usado)`
-      : 'aguardando Google Drive';
-  const driveUsageTone = driveQuota?.ok === false ? 'amber' : driveQuota ? 'green' : 'slate';
   const currentMode = String(dashboard.cluster.mode || 'loading').toUpperCase();
+  const [currentModeLabel, currentModeDetail] = nodeModeText(dashboard.cluster.mode);
   const currentModeTone = currentMode === 'HA' ? 'sky' : currentMode === 'SIMPLE' ? 'green' : 'slate';
   const currentModeCardClass = currentMode === 'HA'
     ? 'border-sky-700 bg-sky-600'
     : currentMode === 'SIMPLE'
       ? 'border-green-700 bg-green-600'
       : 'border-slate-700 bg-slate-600';
+  const attention = loading || databaseQuery.isPending ? [] : attentionList(alerts, database);
+  const cards = mainCards(dashboard, database);
+  const waiting = loading || databaseQuery.isPending;
   return (
     <div className="space-y-5">
-      <div className="grid gap-4 lg:grid-cols-6">
+      <AttentionPanel items={attention} loading={waiting} onOpen={onOpen} />
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {cards.map(card => <MainCard key={card.id} card={card} loading={card.id === 'drive' ? loading : waiting} onOpen={onOpen} />)}
+      </div>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Stat
-          label="No atual"
-          value={currentMode}
-          detail=""
+          label="Nó atual"
+          value={currentModeLabel}
+          detail={currentModeDetail}
           icon={Server}
           tone={currentModeTone}
           className={currentModeCardClass}
@@ -482,32 +585,21 @@ function DashboardView({ dashboard }) {
           valueClassName="text-white"
           detailClassName="text-white/80"
         />
-        <Stat label="Tempo ligado" value={formatDurationSeconds(dashboard.hostUptimeSeconds)} detail="uptime do servidor" icon={FileClock} tone="green" />
-        <Stat label="Papel" value={dashboard.cluster.nodeRole === 'loading' ? 'aguardando' : dashboard.cluster.nodeRole} detail={dashboard.cluster.vip || 'Não possui H.A.'} icon={ShieldCheck} tone={dashboard.cluster.nodeRole === 'loading' ? 'slate' : 'green'} />
-        <Stat label="Containers online" value={`${onlineContainers}/${troncomandaContainers.length}`} detail="TronComanda" icon={Boxes} tone="slate" />
-        <Stat label="Alertas" value={alerts.length} detail={alerts[0]?.message || 'sem alertas ativos'} icon={AlertTriangle} tone={alerts.length ? 'amber' : 'green'} />
-        <Stat label="Hora servidor" value={formatDateTime(dashboard.generatedAt)} detail="gerado pelo backend" icon={FileClock} tone="slate" />
+        <Stat label="Tempo ligado" value={formatDurationSeconds(dashboard.hostUptimeSeconds)} detail="desde que o servidor iniciou" icon={FileClock} tone="green" />
+        <Stat label="Containers" value={`${onlineContainers}/${troncomandaContainers.length}`} detail="aplicativos TronComanda ligados" icon={Boxes} tone={onlineContainers < troncomandaContainers.length ? 'amber' : 'slate'} />
+        <Stat label="Versão do TronSystem" value={buildValue(localBuild)} detail={buildDetail(localBuild)} icon={GitBranch} tone="slate" />
       </div>
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Stat label="Versao local" value={buildValue(localBuild)} detail={buildDetail(localBuild)} icon={GitBranch} tone="slate" />
-        {isHaMode && isStandbyNode ? (
-          <Stat label="Versao deste standby" value={buildValue(localBuild)} detail={buildDetail(localBuild)} icon={GitBranch} tone="green" />
-        ) : isHaMode ? (
-          <Stat label="Versao standby" value={buildValue(standbyBuild)} detail={dashboard.cluster.standbyHealth?.ok ? buildDetail(standbyBuild) : dashboard.cluster.standbyHealth?.error || 'nao consultado'} icon={GitBranch} tone={dashboard.cluster.standbyHealth?.ok ? (buildsDifferClient(localBuild, standbyBuild) ? 'amber' : 'green') : 'slate'} />
+      {isHaMode ? <div className="grid gap-4 lg:grid-cols-3">
+        <Stat label="Papel" value={dashboard.cluster.nodeRole} detail={dashboard.cluster.vip ? `VIP ${dashboard.cluster.vip}` : 'VIP não configurado'} icon={ShieldCheck} tone="sky" />
+        {!isStandbyNode ? (
+          <Stat label="Versão do standby" value={buildValue(standbyBuild)} detail={dashboard.cluster.standbyHealth?.ok ? buildDetail(standbyBuild) : dashboard.cluster.standbyHealth?.error || 'nao consultado'} icon={GitBranch} tone={dashboard.cluster.standbyHealth?.ok ? (buildsDifferClient(localBuild, standbyBuild) ? 'amber' : 'green') : 'slate'} />
         ) : null}
         {isHaMode && isStandbyNode ? (
           <Stat label="Sync recebido" value={sync.standbyReady ? 'operando' : standbyDbSummary} detail={syncReceiverDetail} icon={RefreshCw} tone={sync.standbyReady ? 'green' : 'amber'} />
         ) : isHaMode ? (
           <Stat label="Standby restaurado" value={standbyDbSummary} detail={sync.tronfireStandby?.latestValidatedAt ? `restore ${formatDateTime(sync.tronfireStandby.latestValidatedAt)}` : 'nao validado'} icon={ShieldCheck} tone={sync.standbyReady ? 'green' : 'amber'} />
         ) : null}
-      </div>
-      <div className="grid gap-4 lg:grid-cols-5">
-        <Stat label="CPU host" value={formatPercent(hostLatest.cpuPercent)} detail={hostLatest.createdAt ? `coleta ${formatDateTime(hostLatest.createdAt)}` : 'aguardando coleta'} icon={Activity} tone="sky" />
-        <Stat label="Memoria host" value={formatPercent(hostLatest.memoryPercent)} detail={`${formatBytes(hostLatest.memoryUsageBytes)} de ${formatBytes(hostLatest.memoryLimitBytes)}`} icon={Gauge} tone="green" />
-        <Stat label="Disco host" value={formatPercent(hostLatest.diskUsedPercent)} detail={`${formatBytes(hostLatest.diskFreeBytes)} livre`} icon={HardDrive} tone="slate" />
-        <Stat label="Google Drive" value={driveUsageValue} detail={driveUsageDetail} icon={Cloud} tone={driveUsageTone} />
-        <Stat label="Temperatura" value={formatTemperature(hostLatest.temperatureCelsius)} detail={hostLatest.temperatureCelsius === null || hostLatest.temperatureCelsius === undefined ? 'sensor indisponivel' : hostLatest.createdAt ? `coleta ${formatDateTime(hostLatest.createdAt)}` : 'aguardando coleta'} icon={Thermometer} tone={temperatureTone} />
-      </div>
+      </div> : null}
       {isStandbyNode ? (
         <Card title="Preparacao para promocao" icon={ShieldCheck} action={<StatusPill value={sync.standbyReady ? 'READY' : 'standby'} />}>
           <div className="grid gap-4 md:grid-cols-[1fr_220px] md:items-center">
@@ -528,42 +620,7 @@ function DashboardView({ dashboard }) {
           </div>
         </Card>
       ) : null}
-      <div className="grid gap-5 xl:grid-cols-[1.3fr_0.7fr]">
-        <Card title="Topologia" icon={GitBranch}><Topology dashboard={dashboard} /></Card>
-        <Card title="Saude" icon={Gauge}>
-          <div className="h-72">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={hardwareSeries}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="time" fontSize={12} />
-                <YAxis fontSize={12} />
-                <Tooltip />
-                <Area type="monotone" dataKey="cpu" stroke="#0284c7" fill="#bae6fd" />
-                <Area type="monotone" dataKey="memory" stroke="#16a34a" fill="#bbf7d0" />
-                <Area type="monotone" dataKey="disk" stroke="#64748b" fill="#cbd5e1" />
-                <Area type="monotone" dataKey="temperature" stroke="#f97316" fill="#fed7aa" />
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-          {!hardwareSeries.length ? <div className="mt-2 text-xs text-slate-500">Historico de hardware ainda nao coletado pelo TronFire.</div> : null}
-        </Card>
-      </div>
-      <Card title="Alertas ativos" icon={AlertTriangle} action={<StatusPill value={alerts.length ? 'warning' : 'online'} />}>
-        {alerts.length ? (
-          <div className="grid gap-2">
-            {alerts.slice(0, 8).map((alert, index) => (
-              <div key={`${alert.message}-${index}`} className={`flex items-center justify-between gap-4 rounded-md border px-3 py-2 text-sm ${alert.severity === 'critical' ? 'border-red-200 bg-red-50 text-red-800' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
-                <span>{alert.message}{alert.createdAt ? ` (${new Date(alert.createdAt).toLocaleString()})` : ''}</span>
-                <StatusPill value={alert.severity === 'critical' ? 'critical' : 'warning'} />
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700">
-            Nenhum alerta ativo no TronSoftOS ou TronFire.
-          </div>
-        )}
-      </Card>
+      <HostHistory systemMetrics={dashboard.systemMetrics} />
     </div>
   );
 }
@@ -1017,8 +1074,8 @@ function ClusterView({ dashboard }) {
         <label className="block">
           <span className="text-xs font-medium uppercase text-slate-500">Modo</span>
           <select value={values.deploymentMode} onChange={event => setValue('deploymentMode', event.target.value)} className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100">
-            <option value="simple">simple</option>
-            <option value="ha">ha</option>
+            <option value="simple">Simples</option>
+            <option value="ha">H.A.</option>
           </select>
         </label>
         <label className="block">
@@ -1076,7 +1133,7 @@ function ClusterView({ dashboard }) {
       {activeClusterTab === 'overview' ? (
         <div className="space-y-5">
           <div className="grid gap-4 lg:grid-cols-4">
-            <Stat label="No atual" value={cluster.nodeName} detail={identity.clusterId || 'cluster local'} icon={Server} tone="sky" />
+            <Stat label="Nó atual" value={cluster.nodeName} detail={identity.clusterId || 'cluster local'} icon={Server} tone="sky" />
             <Stat label="Papel" value={cluster.nodeRole} detail={guard.status || 'guard'} icon={ShieldCheck} tone={guard.canServeProduction ? 'green' : 'amber'} />
             <Stat label="VIP" value={cluster.vip || '-'} detail={cluster.keepalived?.enabled ? 'keepalived ativo' : 'nao configurado'} icon={Network} tone={cluster.keepalived?.enabled ? 'green' : 'amber'} />
             <Stat label="Promocao" value={guard.canPromote ? 'liberada' : 'bloqueada'} detail={guard.reason || 'cluster-lock'} icon={GitBranch} tone={guard.canPromote ? 'amber' : 'green'} />
@@ -1472,7 +1529,7 @@ function ClusterView({ dashboard }) {
           }}
         >
           <Field label="Cluster" value={lockValues.cluster} readOnly placeholder="cliente-x" />
-          <Field label="No atual" value={lockValues.this_node} readOnly placeholder="servidor-02" />
+          <Field label="Nó atual" value={lockValues.this_node} readOnly placeholder="servidor-02" />
           <Field label="No ativo" value={lockValues.active_node} readOnly placeholder="servidor-01" />
           <Field label="Ultimo standby valido" value={lockValues.last_valid_standby} onChange={value => setLockValue('last_valid_standby', value)} placeholder="2026-05-28 10:30" />
           <label className="block md:col-span-2">
@@ -2622,7 +2679,7 @@ function MaintenanceView({ dashboard }) {
   return (
     <div className="space-y-5">
       <div className="grid gap-4 lg:grid-cols-4">
-        <Stat label="No atual" value={cluster.nodeName || '-'} detail={cluster.nodeRole || '-'} icon={Server} tone="sky" />
+        <Stat label="Nó atual" value={cluster.nodeName || '-'} detail={cluster.nodeRole || '-'} icon={Server} tone="sky" />
         <Stat label={isHaMode ? 'Keepalived local' : 'HA local'} value={isHaMode ? (data.local?.keepalived || '-') : 'desativado'} detail={isHaMode ? (cluster.vip || 'VIP nao configurado') : 'servidor solo'} icon={Network} tone={isHaMode && data.local?.keepalived === 'active' ? 'green' : 'slate'} />
         <Stat label={isHaMode ? 'Standby' : 'Sync HA'} value={isHaMode ? (sync.standbyHost || '-') : 'desativado'} detail={isHaMode ? (sync.enabled ? 'sync habilitado' : 'sync desabilitado') : 'sem rsync/standby'} icon={GitBranch} tone={isHaMode && sync.standbyHost ? 'green' : 'slate'} />
         <Stat label="Hora servidor" value={formatDateTime(data.generatedAt)} detail="backend local" icon={FileClock} tone="slate" />
@@ -3210,8 +3267,10 @@ function SettingsView({ dashboard }) {
   );
 }
 
-function TronFireView() {
-  const [section, setSection] = useState('dashboard');
+function TronFireView({ initialSection = 'dashboard' }) {
+  const [target, setTarget] = useState({ section: initialSection, visit: 0 });
+  const section = target.section.split('/')[0];
+  const setSection = id => setTarget(current => ({ section: id, visit: current.visit + 1 }));
   const tabs = [
     { id: 'dashboard', label: 'Dashboard', icon: Gauge },
     { id: 'databases', label: 'Bancos', icon: Database },
@@ -3220,13 +3279,13 @@ function TronFireView() {
     { id: 'alerts', label: 'Alertas', icon: AlertTriangle },
     { id: 'logs', label: 'Logs', icon: Terminal }
   ];
-  const src = `/tronfire/?embed=1#${section}`;
+  const src = `/tronfire/?embed=1#${target.section}`;
   return (
     <div className="space-y-5">
       <SubTabs items={tabs} active={section} onChange={setSection} />
       <div className="h-[calc(100vh-10.5rem)] overflow-hidden rounded-md border border-slate-200 bg-white shadow-sm">
         <iframe
-          key={section}
+          key={target.visit}
           title="TronFire"
           src={src}
           className="h-full w-full border-0"
@@ -3298,6 +3357,9 @@ function LoginView({ onAuthenticated }) {
 
 function AuthenticatedApp({ user, onLogout }) {
   const [active, setActive] = useState('dashboard');
+  const [databaseSection, setDatabaseSection] = useState('dashboard');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuButton = useRef(null);
   const [actionJobId, setActionJobId] = useState(null);
   const [theme, setTheme] = useState(() => {
     try {
@@ -3372,10 +3434,28 @@ function AuthenticatedApp({ user, onLogout }) {
     });
   }
 
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const close = event => {
+      if (event.key !== 'Escape') return;
+      setMenuOpen(false);
+      menuButton.current?.focus();
+    };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [menuOpen]);
+
+  function openDestination({ view, section = 'dashboard' }) {
+    setDatabaseSection(section);
+    setActive(view);
+    setMenuOpen(false);
+    window.scrollTo(0, 0);
+  }
+
   const View = {
-    dashboard: <DashboardView dashboard={dashboard} />,
+    dashboard: <DashboardView dashboard={dashboard} loading={!dashboardQuery.data} onOpen={openDestination} />,
     apps: <AppsView dashboard={dashboard} actionPending={appActionPending} actionJob={actionJobQuery.data} onAction={(app, action, payload = {}) => actionMutation.mutate({ app, action, ...payload })} />,
-    tronfire: <TronFireView section="dashboard" />,
+    tronfire: <TronFireView key={databaseSection} initialSection={databaseSection} />,
     cluster: <ClusterView dashboard={dashboard} />,
     backups: <BackupsView dashboard={dashboard} />,
     drive: <DriveView />,
@@ -3386,7 +3466,8 @@ function AuthenticatedApp({ user, onLogout }) {
 
   return (
     <div className={`min-h-screen bg-slate-100 text-slate-950 ${darkMode ? 'theme-dark' : 'theme-light'}`}>
-      <aside className="fixed inset-y-0 left-0 z-20 hidden w-64 border-r border-panel-800 bg-panel-950 text-white lg:block">
+      {menuOpen ? <div className="fixed inset-0 z-20 bg-black/50 lg:hidden" aria-hidden="true" onClick={() => setMenuOpen(false)} /> : null}
+      <aside id="menu-principal" className={`fixed inset-y-0 left-0 z-30 w-64 overflow-y-auto border-r border-panel-800 bg-panel-950 text-white lg:block ${menuOpen ? 'block' : 'hidden'}`}>
         <div className="flex h-16 items-center gap-3 border-b border-white/10 px-5">
           <button
             type="button"
@@ -3402,13 +3483,16 @@ function AuthenticatedApp({ user, onLogout }) {
               <span className="text-slate-100">Tron</span><span className="text-sky-300">System</span>
             </div>
           </div>
+          <button type="button" onClick={() => setMenuOpen(false)} aria-label="Fechar menu" className="ml-auto inline-flex h-9 w-9 items-center justify-center rounded-md text-slate-300 hover:bg-white/10 hover:text-white lg:hidden">
+            <X className="h-5 w-5" />
+          </button>
         </div>
         <nav className="space-y-1 p-3">
           {navItems.map(item => {
             const Icon = item.icon;
             const selected = item.id === active;
             return (
-              <button key={item.id} onClick={() => setActive(item.id)} className={`flex w-full items-center gap-3 rounded-md px-3 py-2 text-left text-sm ${selected ? 'bg-white text-slate-950' : 'text-slate-300 hover:bg-white/10 hover:text-white'}`}>
+              <button key={item.id} type="button" aria-current={selected ? 'page' : undefined} onClick={() => openDestination({ view: item.id })} className={`flex w-full items-center gap-3 rounded-md px-3 py-2 text-left text-sm ${selected ? 'bg-white text-slate-950' : 'text-slate-300 hover:bg-white/10 hover:text-white'}`}>
                 <Icon className="h-4 w-4" />
                 {item.label}
               </button>
@@ -3418,8 +3502,12 @@ function AuthenticatedApp({ user, onLogout }) {
       </aside>
       <main className="lg:pl-64">
         <header className="sticky top-0 z-10 flex min-h-16 items-center justify-between border-b border-slate-200 bg-white/95 px-4 backdrop-blur lg:px-6">
-          <div>
-            <div className="text-xs font-medium uppercase text-slate-500">{dashboard.cluster.mode}</div>
+          <div className="flex min-w-0 items-center gap-3">
+          <button ref={menuButton} type="button" onClick={() => setMenuOpen(true)} aria-label="Abrir menu" aria-expanded={menuOpen} aria-controls="menu-principal" className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 lg:hidden">
+            <Menu className="h-5 w-5" />
+          </button>
+          <div className="min-w-0">
+            <div className="text-xs font-medium uppercase text-slate-500">{nodeModeText(dashboard.cluster.mode)[0]}</div>
             <div className="flex items-center gap-2">
               <h1 className="text-xl font-semibold text-slate-950">{activeItem.label}</h1>
               <button
@@ -3432,9 +3520,10 @@ function AuthenticatedApp({ user, onLogout }) {
               </button>
             </div>
           </div>
-          <div className="flex items-center gap-3">
+          </div>
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
             {dashboardQuery.isError ? <StatusPill value="offline" /> : <StatusPill value="online" />}
-            <StatusPill value={dashboard.cluster.nodeRole} />
+            <span className="hidden sm:inline-flex"><StatusPill value={dashboard.cluster.nodeRole} /></span>
             <button
               type="button"
               onClick={() => setTheme(darkMode ? 'light' : 'dark')}

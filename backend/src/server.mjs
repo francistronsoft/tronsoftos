@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createFirebirdMonitorGate, firebirdScriptClass } from './firebird-monitor-gate.mjs';
+import { createEventLog, isRoutineEvent } from './event-log.mjs';
 import { activatePairingRuntime } from './pairing-runtime.mjs';
 import { normalizeDns, sameDns } from './network-dns.mjs';
 import { parsePingSummary, trafficBetween } from './network-metrics.mjs';
@@ -38,6 +39,7 @@ const clusterLockPath = process.env.TRONSOFTOS_CLUSTER_LOCK || path.join(stateDi
 const clusterActivationPath = process.env.TRONSOFTOS_CLUSTER_ACTIVATION || path.join(stateDir, 'cluster-activation.json');
 const clusterSecretsPath = process.env.TRONSOFTOS_CLUSTER_SECRETS || path.join(stateDir, 'cluster-secrets.env');
 const eventLogPath = process.env.TRONSOFTOS_EVENT_LOG || path.join(stateDir, 'events.jsonl');
+const eventLog = createEventLog({ file: eventLogPath });
 const smtpSettingsPath = process.env.TRONSOFTOS_SMTP_SETTINGS || path.join(stateDir, 'smtp-settings.json');
 const smtpAlertStatePath = process.env.TRONSOFTOS_SMTP_ALERT_STATE || path.join(stateDir, 'smtp-alert-state.json');
 const centralSettingsPath = process.env.TRONSOFTOS_CENTRAL_SETTINGS || path.join(stateDir, 'central-settings.json');
@@ -270,9 +272,10 @@ function appendEvent(type, details = {}) {
     node: process.env.TRONSOFTOS_NODE_NAME || null,
     createdAt: new Date().toISOString()
   };
+  if (isRoutineEvent(type, details)) return event;
   try {
     ensureStateDir();
-    fs.appendFileSync(eventLogPath, `${JSON.stringify(event)}\n`);
+    eventLog.append(event);
   } catch (err) {
     console.error(`Nao foi possivel gravar evento ${type} em ${eventLogPath}: ${err.message}`);
   }
@@ -280,16 +283,7 @@ function appendEvent(type, details = {}) {
 }
 
 function readEvents(limit = 100) {
-  try {
-    return fs.readFileSync(eventLogPath, 'utf8')
-      .split(/\r?\n/)
-      .filter(Boolean)
-      .slice(-limit)
-      .map(line => JSON.parse(line))
-      .reverse();
-  } catch {
-    return [];
-  }
+  return eventLog.read(limit);
 }
 
 function envLike(value, fallback = '') {
@@ -2783,6 +2777,17 @@ async function tronfireCompanyIdentity() {
   } catch {
     return companyIdentityCache.value || fallback;
   }
+}
+
+async function tronfireInternal(pathname) {
+  const token = internalTokenValue();
+  if (!token) throw Object.assign(new Error('Token interno nao configurado'), { statusCode: 503 });
+  const response = await fetch(new URL(pathname, tronfireProxyTarget()), {
+    signal: AbortSignal.timeout(12_000),
+    headers: { 'x-tronsoftos-token': token }
+  });
+  if (!response.ok) throw Object.assign(new Error('O painel do banco nao respondeu'), { statusCode: 502 });
+  return response.json();
 }
 
 async function tronfireSystemMetrics(range = 'day') {
@@ -6440,6 +6445,11 @@ async function handleApi(req, reply, url) {
     return json(reply, 401, { error: 'UNAUTHORIZED' });
   }
   if (req.method === 'GET' && url.pathname === '/api/dashboard') return json(reply, 200, await dashboard({ includePeer: url.searchParams.get('peer') !== '0' }));
+  if (req.method === 'GET' && url.pathname === '/api/dashboard/database') return json(reply, 200, await tronfireInternal('/api/internal/dashboard'));
+  if (req.method === 'GET' && url.pathname === '/api/metrics/history') {
+    const range = ['day', 'week', 'month'].includes(url.searchParams.get('range')) ? url.searchParams.get('range') : 'day';
+    return json(reply, 200, await tronfireInternal(`/api/internal/metrics/history?range=${range}`));
+  }
   if (req.method === 'GET' && url.pathname === '/api/diagnostics') return json(reply, 200, await diagnostics());
   if (req.method === 'GET' && url.pathname === '/api/apps') return json(reply, 200, { apps: await appsStatus() });
   if (req.method === 'GET' && url.pathname === '/api/troncomanda/settings') return json(reply, 200, await troncomandaSettings());
