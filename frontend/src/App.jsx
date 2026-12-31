@@ -6,11 +6,12 @@ import {
   BookOpen,
   Boxes,
   Briefcase,
+  CheckCircle2,
+  Clock,
   Cloud,
   Database,
   ExternalLink,
   FileClock,
-  CheckCircle2,
   Gauge,
   GitBranch,
   HardDrive,
@@ -33,18 +34,19 @@ import {
   Terminal,
   Thermometer,
   Trash2,
-  Utensils,
   UploadCloud,
+  Utensils,
   X,
   XCircle
 } from 'lucide-react';
 import {
   YAxis
 } from 'recharts';
-import ReactFlow, { Background, Controls, Handle, Position } from 'reactflow';
-import 'reactflow/dist/style.css';
-import { historyChart } from '../../apps/tronfire/frontend/dashboard-view.mjs?v=0.1.160';
+import { historyChart } from '../../apps/tronfire/frontend/dashboard-view.mjs?v=0.1.161';
 import { attentionList, hostCharts, hostReadings, mainCards } from './dashboard-model.mjs';
+import { glossary, haSummary, haTimeline, roleText } from './ha-model.mjs';
+import { filterEvents, healthSummary, holdReading, powerChecks } from './maintenance-model.mjs';
+import { driveSummary, filesBeyond, sizeText } from './drive-model.mjs';
 
 const navItems = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -117,9 +119,11 @@ async function api(path) {
   return response.json();
 }
 
-async function postApi(path, body = {}) {
+const patchApi = (path, body) => postApi(path, body, 'PATCH');
+
+async function postApi(path, body = {}, method = 'POST') {
   const response = await fetch(path, {
-    method: 'POST',
+    method,
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body)
   });
@@ -173,10 +177,6 @@ function formatBytes(value) {
   return `${current >= 10 || unit === 0 ? Math.round(current) : current.toFixed(1)} ${units[unit]}`;
 }
 
-function formatBytesValue(value) {
-  return Number(value || 0) === 0 ? '0 B' : formatBytes(value);
-}
-
 function formatPercent(value) {
   const current = Number(value);
   return Number.isFinite(current) ? `${current.toFixed(1)}%` : '-';
@@ -210,12 +210,6 @@ function formatDurationSeconds(value) {
   if (days > 0) return `${days}d ${hours}h`;
   if (hours > 0) return `${hours}h ${minutes}min`;
   return `${minutes}min`;
-}
-
-function diagnosticIcon(status) {
-  if (status === 'ok') return <CheckCircle2 className="h-4 w-4 text-green-600" />;
-  if (status === 'warning') return <AlertTriangle className="h-4 w-4 text-amber-600" />;
-  return <XCircle className="h-4 w-4 text-red-600" />;
 }
 
 function Card({ title, icon: Icon, children, action, className = '' }) {
@@ -329,55 +323,6 @@ function SubTabs({ items, active, onChange }) {
           </button>
         );
       })}
-    </div>
-  );
-}
-
-function ServiceNode({ data }) {
-  return (
-    <div className="min-w-40 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm shadow-soft">
-      <Handle type="target" position={Position.Left} />
-      <div className="font-semibold text-slate-900">{data.label}</div>
-      <div className="mt-1 text-xs text-slate-500">{data.detail}</div>
-      <Handle type="source" position={Position.Right} />
-    </div>
-  );
-}
-
-const nodeTypes = { service: ServiceNode };
-
-function Topology({ dashboard }) {
-  const cluster = dashboard.cluster;
-  const tronfire = dashboard.apps.find(app => app.name === 'tronfire');
-  const drive = dashboard.backups?.rclone || {};
-  const driveConfigured = Boolean(drive.remote && drive.configConfigured);
-  const driveQuota = dashboard.backups?.quota;
-  const driveDetail = driveConfigured
-    ? (driveQuota?.percentUsed != null ? `quota ${driveQuota.percentUsed}% usada` : `${drive.remote}:${drive.path || ''}`.replace(/:$/, ''))
-    : 'nao configurado';
-  const nodes = [
-    { id: 'cloudflare', type: 'service', position: { x: 20, y: 40 }, data: { label: 'Cloudflare', detail: dashboard.cloudflare.tokenConfigured ? 'Tunnel configurado' : 'Tunnel' } },
-    { id: 'vip', type: 'service', position: { x: 250, y: 40 }, data: { label: 'VIP', detail: cluster.vip || 'nao configurado' } },
-    { id: 'primary', type: 'service', position: { x: 480, y: 0 }, data: { label: cluster.nodeName || 'Servidor', detail: cluster.nodeRole || 'primary' } },
-    { id: 'standby', type: 'service', position: { x: 480, y: 110 }, data: { label: 'Standby', detail: cluster.mode === 'ha' ? 'aguardando sync' : 'desativado' } },
-    { id: 'firebird', type: 'service', position: { x: 700, y: 0 }, data: { label: 'Firebird Host', detail: 'porta 3050' } },
-    { id: 'tronfire', type: 'service', position: { x: 920, y: 0 }, data: { label: 'TronFire', detail: tronfire?.status || 'unknown' } },
-    { id: 'backup', type: 'service', position: { x: 920, y: 110 }, data: { label: 'Google Drive', detail: driveDetail } }
-  ];
-  const edges = [
-    { id: 'e1', source: 'cloudflare', target: 'vip', animated: true },
-    { id: 'e2', source: 'vip', target: 'primary' },
-    { id: 'e3', source: 'primary', target: 'standby', animated: cluster.mode === 'ha' },
-    { id: 'e4', source: 'primary', target: 'firebird' },
-    { id: 'e5', source: 'firebird', target: 'tronfire' },
-    { id: 'e6', source: 'tronfire', target: 'backup', animated: driveConfigured }
-  ];
-  return (
-    <div className="h-72 rounded-lg border border-slate-200 bg-slate-50">
-      <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView proOptions={{ hideAttribution: true }}>
-        <Background gap={18} color="#dbe3ef" />
-        <Controls showInteractive={false} />
-      </ReactFlow>
     </div>
   );
 }
@@ -737,49 +682,213 @@ function InlineTerminal({ job }) {
   );
 }
 
-function DiagnosticsView() {
-  const diagnosticsQuery = useQuery({
-    queryKey: ['diagnostics'],
-    queryFn: () => api('/api/diagnostics'),
-    refetchInterval: 10000
-  });
-  const diagnostics = diagnosticsQuery.data;
-  const checks = diagnostics?.checks || [];
+const noticeClass = {
+  ok: 'border-green-200 bg-green-50 text-green-700',
+  info: 'border-sky-200 bg-sky-50 text-sky-800',
+  unknown: 'border-slate-200 bg-slate-50 text-slate-700',
+  warning: 'border-amber-200 bg-amber-50 text-amber-800',
+  critical: 'border-red-200 bg-red-50 text-red-800'
+};
+const levelText = { ok: 'Certo', info: 'Aviso', unknown: 'Sem leitura', warning: 'Atenção', critical: 'Crítico' };
 
+function Notice({ level = 'info', children }) {
+  return <div className={`rounded-md border px-3 py-2 text-sm ${noticeClass[level]}`}>{children}</div>;
+}
+
+function Answer({ question, level, value, detail }) {
   return (
-    <div className="space-y-5">
-      <div className="grid gap-4 lg:grid-cols-4">
-        <Stat label="Estado geral" value={diagnostics?.summary?.ok ? 'OK' : 'Atencao'} detail={diagnosticsQuery.isFetching ? 'atualizando' : diagnostics?.generatedAt ? new Date(diagnostics.generatedAt).toLocaleTimeString() : 'aguardando'} icon={ShieldCheck} tone={diagnostics?.summary?.ok ? 'green' : 'amber'} />
-        <Stat label="Erros" value={String(diagnostics?.summary?.errors ?? '-')} detail="checagens criticas" icon={XCircle} tone={(diagnostics?.summary?.errors || 0) > 0 ? 'red' : 'green'} />
-        <Stat label="Avisos" value={String(diagnostics?.summary?.warnings ?? '-')} detail="itens pendentes" icon={AlertTriangle} tone={(diagnostics?.summary?.warnings || 0) > 0 ? 'amber' : 'green'} />
-        <Stat label="Firebird" value={diagnostics?.firebird?.status || '-'} detail={diagnostics?.tronfire?.firebirdExecMode || 'modo desconhecido'} icon={Database} tone={diagnostics?.firebird?.status === 'active' ? 'green' : 'red'} />
+    <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-soft">
+      <div className="flex items-start justify-between gap-2">
+        <span className="text-sm text-slate-500">{question}</span>
+        <span className={`shrink-0 rounded border px-2 py-0.5 text-xs font-semibold ${noticeClass[level]}`}>{levelText[level]}</span>
       </div>
-
-      <div className="grid gap-5">
-        <Card title="Checklist da instalacao" icon={CheckCircle2} action={<button onClick={() => diagnosticsQuery.refetch()} className="inline-flex items-center gap-2 rounded-md border border-slate-200 px-3 py-2 text-sm font-medium hover:bg-slate-50"><RefreshCw className="h-4 w-4" />Atualizar</button>}>
-          <div className="space-y-2">
-            {diagnosticsQuery.isError ? <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{diagnosticsQuery.error.message}</div> : null}
-            {checks.map(check => (
-              <div key={check.id || check.label} className="grid gap-3 rounded-md border border-slate-100 bg-slate-50 px-3 py-3 text-sm md:grid-cols-[220px_90px_1fr]">
-                <div className="flex items-center gap-2 font-medium text-slate-900">
-                  {diagnosticIcon(check.status)}
-                  {check.label}
-                </div>
-                <StatusPill value={check.status} />
-                <div className="min-w-0 text-slate-600">
-                  <div className="truncate">{check.detail || '-'}</div>
-                  {check.path || check.dbPath ? <div className="mt-1 truncate font-mono text-xs text-slate-400">{check.path || check.dbPath}</div> : null}
-                </div>
-              </div>
-            ))}
-          </div>
-        </Card>
-      </div>
+      <div className="mt-2 break-words text-xl font-semibold text-slate-950">{value}</div>
+      {detail ? <div className="mt-1 text-sm text-slate-500">{detail}</div> : null}
     </div>
   );
 }
 
-function ClusterView({ dashboard }) {
+function HaServer({ server }) {
+  const color = server.online === false ? 'border-red-500' : server.online === null ? 'border-slate-200' : server.role === 'primary' ? 'border-green-500' : 'border-sky-500';
+  return (
+    <div className={`min-w-0 flex-1 rounded-lg border-2 bg-white p-4 ${color}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="flex items-center gap-2 text-sm font-semibold text-slate-900"><Server className="h-4 w-4" />{roleText(server.role)}</span>
+        {server.here ? <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">Você está aqui</span> : null}
+      </div>
+      <div className="mt-2 break-words text-lg font-semibold text-slate-950">{server.name}</div>
+      <ul className="mt-2 grid gap-1 text-sm text-slate-600">
+        <li>{server.online === null ? 'Sem leitura: não sei se está ligado' : server.online ? 'Ligado e respondendo' : 'Não responde'}</li>
+        <li>{server.address === null ? 'Endereço da loja: sem leitura' : server.address ? 'Está com o endereço da loja' : server.role === 'primary' ? 'Está sem o endereço da loja' : 'Sem o endereço da loja, que fica no principal'}</li>
+        <li>{server.version ? `TronSystem ${server.version}` : 'Versão: sem leitura'}</li>
+      </ul>
+    </div>
+  );
+}
+
+function StatusHeadline({ headline }) {
+  const Icon = headline.level === 'ok' ? CheckCircle2 : AlertTriangle;
+  return <div className={`flex items-center gap-3 rounded-lg border px-4 py-4 text-base font-semibold ${noticeClass[headline.level]}`} role="status"><Icon className="h-6 w-6 shrink-0" />{headline.text}</div>;
+}
+
+function ProblemList({ problems, onFollow }) {
+  if (!problems.length) return null;
+  return (
+    <Card title={problems.length === 1 ? 'O que fazer' : `O que fazer, começando pelo mais grave (${problems.length})`} icon={AlertTriangle}>
+      <ol className="grid gap-4">
+        {problems.map((item, index) => (
+          <li key={item.id} className={`rounded-md border p-4 ${noticeClass[item.level]}`}>
+            <div className="flex flex-wrap items-baseline gap-x-3"><span className="text-xs font-semibold uppercase">{levelText[item.level]}</span><span className="font-semibold">{item.title}</span></div>
+            <p className="mt-1 text-sm">{item.meaning}</p>
+            <details className="mt-2" open={index === 0}>
+              <summary className="cursor-pointer text-sm font-semibold">Passo a passo</summary>
+              <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm">{item.steps.map(step => <li key={step}>{step}</li>)}</ol>
+            </details>
+            {item.action ? <button type="button" onClick={() => onFollow(item.action)} className="mt-3 rounded-md border border-current px-3 py-1.5 text-sm font-medium hover:opacity-75">{item.action.label}</button> : null}
+          </li>
+        ))}
+      </ol>
+    </Card>
+  );
+}
+
+function HaSituation({ summary, onFollow, cluster, guard, networkImpact }) {
+  if (!summary) return <div className="rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm text-slate-500 shadow-soft">Verificando os dois servidores...</div>;
+  const { headline, problems, primaryDown, serving, copy, takeover, servers } = summary;
+  const primaryFirst = servers[0].role === 'primary';
+  const technical = [
+    ['Papel gravado', cluster.nodeRole], ['Conjunto (cluster ID)', cluster.identity?.clusterId || '-'],
+    ['Proteção (guard)', `${guard.status || '-'}: ${guard.reason || '-'}`], ['Servidor ativo gravado', guard.activeNode || 'não definido'],
+    ['Pode ficar com o endereço', guard.canHoldVip ? 'sim' : 'não'], ['Pode atender a loja', guard.canServeProduction ? 'sim' : 'não'], ['Pode ser promovido', guard.canPromote ? 'sim' : 'não'],
+    ['Endereço da loja (VIP)', cluster.vip || 'não configurado'], ['Keepalived', cluster.keepalived?.enabled ? `ativo, prioridade ${cluster.keepalived.priority || '-'}` : 'não configurado'],
+    ['IP real deste servidor', networkImpact.current?.cidr || '-'], ['Placa de rede', networkImpact.current?.interface || '-'],
+    ['Última cópia (sync)', cluster.sync?.lastEvent?.createdAt ? `${cluster.sync.status}, ${formatDateTime(cluster.sync.lastEvent.createdAt)}` : cluster.sync?.status || '-'],
+    ['Último restore conferido', formatDateTime(cluster.sync?.tronfireStandby?.latestValidatedAt)]
+  ];
+  return (
+    <div className="space-y-5">
+      <StatusHeadline headline={headline} />
+      <ProblemList problems={problems} onFollow={onFollow} />
+     <div className="grid gap-4 lg:grid-cols-3">
+        <Answer question="Quem está atendendo a loja?" level={serving.level} value={serving.text} detail={serving.detail} />
+        <Answer question="A cópia no reserva está pronta?" level={copy.level} value={copy.text} detail={copy.detail} />
+        <Answer question={primaryDown ? 'O principal parou. O que acontece agora?' : 'Se o principal cair agora, o que acontece?'} level={takeover.level} value={takeover.automatic ? 'O reserva assume' : takeover.automatic === false ? (primaryDown ? 'Precisa de um técnico' : 'A loja para') : 'Não confirmado'} detail={takeover.text} />
+      </div>
+      <Card title="Os dois servidores" icon={Server}>
+        <div className="flex flex-col items-stretch gap-3 md:flex-row md:items-center">
+          <HaServer server={servers[0]} />
+          <div className="shrink-0 text-center text-xs text-slate-500 md:w-28">{primaryFirst ? <><div>cópia a cada 3 min</div><div aria-hidden="true" className="text-xl md:hidden">↓</div><div aria-hidden="true" className="hidden text-xl md:block">→</div></> : 'sem principal definido'}</div>
+          <HaServer server={servers[1]} />
+        </div>
+      </Card>
+      <details className="rounded-lg border border-slate-200 bg-white p-4 shadow-soft">
+        <summary className="cursor-pointer text-sm font-semibold text-slate-900">O que significa cada termo</summary>
+        <dl className="mt-3 grid gap-3 text-sm md:grid-cols-2">{glossary.map(([term, text]) => <div key={term}><dt className="font-medium text-slate-950">{term}</dt><dd className="text-slate-600">{text}</dd></div>)}</dl>
+      </details>
+      <details className="rounded-lg border border-slate-200 bg-white p-4 shadow-soft">
+        <summary className="cursor-pointer text-sm font-semibold text-slate-900">Detalhes técnicos (para o suporte)</summary>
+        <dl className="mt-3 grid gap-x-8 gap-y-2 text-sm md:grid-cols-2">{technical.map(([label, value]) => <div key={label} className="flex justify-between gap-4 border-b border-slate-100 pb-2"><dt className="text-slate-500">{label}</dt><dd className="min-w-0 break-words text-right font-medium text-slate-950">{value}</dd></div>)}</dl>
+      </details>
+    </div>
+  );
+}
+
+const timelineDot = { ok: 'bg-green-600', info: 'bg-sky-600', warning: 'bg-amber-500', critical: 'bg-red-600' };
+
+function HaHistory({ query }) {
+  const items = haTimeline(query.data?.events || []);
+  return (
+    <Card title="O que aconteceu neste servidor" icon={Clock}>
+      <p className="mb-4 text-sm text-slate-500">Do mais recente para o mais antigo. Cada servidor guarda o próprio histórico: em um incidente, compare com o do outro. As cópias que dão certo não aparecem.</p>
+      {query.isError ? <Notice level="warning">Não foi possível carregar o histórico: {query.error.message}</Notice> : query.isPending ? <div className="text-sm text-slate-500">Carregando...</div> : items.length ? (
+        <ol className="max-h-[36rem] overflow-auto">
+          {items.map(item => (
+            <li key={item.id} className="flex gap-3 border-b border-slate-100 py-2.5 text-sm last:border-0">
+              <span className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${timelineDot[item.level]}`} title={levelText[item.level]} />
+              <span className="w-36 shrink-0 tabular-nums text-slate-500">{formatDateTime(item.at)}</span>
+              <span className="min-w-0 flex-1 break-words text-slate-900">{item.text}{item.count > 1 ? <span className="text-slate-500"> ({item.count} vezes, desde {formatDateTime(item.since)})</span> : null}</span>
+            </li>
+          ))}
+        </ol>
+      ) : <Notice level="unknown">Nenhum acontecimento registrado.</Notice>}
+    </Card>
+  );
+}
+
+function Check({ state, children }) {
+  const Icon = state === true ? CheckCircle2 : state === false ? XCircle : AlertTriangle;
+  return <li className="flex items-start gap-2"><Icon className={`mt-0.5 h-4 w-4 shrink-0 ${state === true ? 'text-green-600' : state === false ? 'text-red-600' : 'text-amber-600'}`} /><span>{children}</span></li>;
+}
+
+function HaSwitch({ summary, role, guard, reason, onReason, onAllow, onBlock, onActivate, onRecovery, pending, error, done, onOpen }) {
+  if (!summary) return null;
+  const other = summary.servers.find(item => !item.here);
+  const here = summary.servers.find(item => item.here);
+  const otherServing = other.role === 'primary' && other.online !== false;
+  const otherActive = guard.returnedFormerPrimary || (other.role === 'primary' && other.address === true);
+  const needReason = !String(reason || '').trim();
+  const waiting = role === 'primary' && guard.localActivationRequired && !guard.localActivationValid;
+  const servingHere = role === 'primary' && !waiting && !otherActive;
+  return (
+    <div className="space-y-5">
+      <Notice level={role === 'primary' ? 'info' : 'unknown'}>Você está em <b>{here.name}</b>, que hoje é: <b>{roleText(role)}</b>. As ações abaixo valem para este servidor.</Notice>
+      <label className="block rounded-lg border border-slate-200 bg-white p-4 shadow-soft">
+        <span className="text-sm font-medium text-slate-900">Motivo (fica no histórico)</span>
+        <input value={reason} onChange={event => onReason(event.target.value)} placeholder="Ex.: principal queimou a fonte, sem previsão de volta" className="mt-2 w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100" />
+        {needReason ? <span className="mt-1 block text-xs text-slate-500">Preencha para liberar os botões.</span> : null}
+      </label>
+      {done ? <Notice level="ok">{done}</Notice> : null}
+      {error ? <Notice level="critical">Não foi feito: {error.message}</Notice> : null}
+      {role === 'standby' ? (
+        <Card title="Assumir a loja com este servidor" icon={GitBranch}>
+          <p className="mb-3 text-sm text-slate-600">Use quando o principal parou e não vai voltar logo, ou em uma manutenção combinada. Confira antes:</p>
+          <ul className="mb-4 grid gap-2 text-sm text-slate-700">
+            <Check state={other.online === null ? null : !otherServing}>{other.online === null ? 'Não sei se o principal está ligado. Confira no local.' : otherServing ? `O principal (${other.name}) está respondendo. Desligue-o antes, para os dois não atenderem ao mesmo tempo.` : 'O principal não está respondendo.'}</Check>
+            <Check state={summary.copy.ready}>{summary.copy.ready ? `A cópia dos bancos está pronta: ${summary.copy.detail}.` : summary.copy.ready === false ? `A cópia dos bancos não está pronta: ${summary.copy.detail}. Promover agora pode perder vendas.` : 'Não foi possível conferir a cópia dos bancos.'}</Check>
+          </ul>
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="rounded-md border border-slate-200 p-3 text-sm">
+              <div className="font-semibold text-slate-900">1. Liberar a troca</div>
+              <p className="mt-1 text-slate-600">{guard.canPromote ? 'Já está liberada.' : 'Ainda não muda nada na loja. Só destrava o passo 2.'}</p>
+              <button type="button" disabled={pending || needReason} onClick={guard.canPromote ? onBlock : onAllow} className="mt-3 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50">{guard.canPromote ? 'Bloquear de novo' : 'Liberar a troca'}</button>
+            </div>
+            <div className="text-sm">
+              <div className="mb-2 font-semibold text-slate-900">2. Promover este servidor</div>
+              <ConfirmAction label="Promover a principal" icon={ShieldCheck} confirmation={otherServing || summary.copy.ready !== true ? 'PROMOVER MESMO ASSIM' : 'PROMOVER'} tone={otherServing || summary.copy.ready !== true ? 'red' : 'amber'} disabled={pending || needReason || !guard.canPromote} onConfirm={onActivate} />
+            </div>
+          </div>
+        </Card>
+      ) : null}
+      {role === 'primary' ? (
+        <Card title="Confirmar este servidor como principal" icon={ShieldCheck}>
+          {otherActive ? <Notice level="critical">Não confirme: {guard.returnedFormerPrimary ? guard.activeNode : other.name} já está atendendo a loja. Coloque este servidor em recuperação, logo abaixo.</Notice>
+            : waiting ? (
+              <>
+                <p className="mb-3 text-sm text-slate-600">É pedido depois de religar o servidor. Antes, abra o painel do outro servidor e veja se ele não assumiu como principal.</p>
+                <ConfirmAction label="Confirmar como principal" icon={ShieldCheck} confirmation="CONFIRMAR PRINCIPAL" tone="amber" disabled={pending || needReason} onConfirm={onActivate} />
+              </>
+            ) : <Notice level="ok">Já está confirmado e liberado para atender. Não é preciso fazer nada.</Notice>}
+        </Card>
+      ) : null}
+      {role === 'recovery' ? <Notice level="info">Este servidor já está em recuperação. Quando a cópia dos bancos estiver pronta, mude o papel para Reserva em "Configuração".</Notice> : (
+        <Card title="Colocar este servidor em recuperação" icon={XCircle}>
+          <p className="mb-3 text-sm text-slate-600">Use em um servidor que voltou de uma parada enquanto o outro atendia. Ele fica bloqueado até receber uma cópia nova dos bancos.</p>
+          {servingHere ? <div className="mb-3"><Notice level="critical">Este servidor está atendendo a loja. Se for colocado em recuperação agora, os caixas perdem o sistema.</Notice></div> : null}
+          <ConfirmAction label="Colocar em recuperação" icon={XCircle} confirmation={servingHere ? 'PARAR A LOJA' : 'RECUPERACAO'} tone="red" disabled={pending || needReason} onConfirm={onRecovery} />
+        </Card>
+      )}
+      <Card title="Outras situações" icon={Clock}>
+        <ul className="grid gap-3 text-sm text-slate-700">
+          <li><b>Vou reiniciar o principal e não quero que o reserva assuma.</b> Suspenda a troca automática em <button type="button" className="font-medium text-sky-700 underline" onClick={() => onOpen({ view: 'maintenance' })}>Manutenção</button> e reative no final.</li>
+          <li><b>Quero devolver a loja ao servidor original.</b> Não é obrigatório: o reserva que assumiu pode continuar como principal. Se precisar, use o Failback em Manutenção, com a casa fechada.</li>
+          <li><b>Faltou energia nos dois.</b> Ligue primeiro o principal, espere ele atender e só depois ligue o reserva.</li>
+        </ul>
+      </Card>
+    </div>
+  );
+}
+
+function ClusterView({ dashboard, loading, onOpen }) {
   const queryClient = useQueryClient();
   const cluster = dashboard.cluster;
   const identityQuery = useQuery({ queryKey: ['node-identity'], queryFn: () => api('/api/node-identity') });
@@ -797,18 +906,12 @@ function ClusterView({ dashboard }) {
   const guard = guardQuery.data || cluster.guard || {};
   const networkImpact = networkImpactQuery.data || {};
   const sync = syncQuery.data || {};
-  const syncStatus = cluster.sync || sync || {};
-  const vipStatus = cluster.vipStatus || {};
-  const vipHolder = vipStatus.holder || {};
-  const vipHolderLabel = vipHolder.nodeName ? `${vipHolder.nodeName}${vipHolder.nodeRole ? ` / ${vipHolder.nodeRole}` : ''}` : (vipStatus.reachable ? 'no sem nome' : 'nao identificado');
-  const vipCardStatus = !vipStatus.vip ? 'disabled' : vipStatus.ok ? 'online' : vipStatus.reachable ? 'warning' : 'offline';
-  const vipLocalExpected = vipStatus.expectedLocalPresence === true ? 'sim' : vipStatus.expectedLocalPresence === false ? 'nao' : '-';
   const [form, setForm] = useState(null);
   const [lockForm, setLockForm] = useState(null);
   const [syncForm, setSyncForm] = useState(null);
   const [vipForm, setVipForm] = useState(null);
   const [syncJobId, setSyncJobId] = useState(null);
-  const [clusterTab, setClusterTab] = useState('overview');
+  const [clusterTab, setClusterTab] = useState('situation');
   const [selectedHaLog, setSelectedHaLog] = useState('');
   const values = form || {
     clusterId: identity.clusterId || 'local',
@@ -817,17 +920,6 @@ function ClusterView({ dashboard }) {
     deploymentMode: identity.deploymentMode || cluster.mode || 'simple'
   };
   const isHaMode = values.deploymentMode === 'ha';
-  const isSyncReceiver = isHaMode && ['standby', 'recovery'].includes(values.nodeRole);
-  const standbyDbStatusKnown = Number.isFinite(Number(syncStatus.tronfireStandby?.databaseCount));
-  const standbyDbAllReady = syncStatus.tronfireStandby?.allReady === true;
-  const standbyReady = syncStatus.standbyReady === true && (!standbyDbStatusKnown || standbyDbAllReady);
-  const promotionReady = syncStatus.promotionReady === true && (!standbyDbStatusKnown || standbyDbAllReady);
-  const standbyLag = Number.isFinite(Number(syncStatus.standbyLagMinutes)) ? Number(syncStatus.standbyLagMinutes) : null;
-  const latestBackupReceived = syncStatus.tronfireStandby?.latestBackupAt || syncStatus.receiver?.latestBackup?.modifiedAt || null;
-  const latestRestoreValidated = syncStatus.tronfireStandby?.latestValidatedAt || null;
-  const standbyDatabaseSummary = syncStatus.tronfireStandby?.databaseCount
-    ? `${syncStatus.tronfireStandby.readyCount || 0}/${syncStatus.tronfireStandby.databaseCount}`
-    : '-';
   const lockValues = lockForm || {
     cluster: lock.cluster || values.clusterId,
     active_node: lock.active_node || (values.nodeRole === 'primary' ? values.nodeName : ''),
@@ -1005,7 +1097,14 @@ function ClusterView({ dashboard }) {
   const haLogsQuery = useQuery({
     queryKey: ['ha-sync-logs', selectedHaLog],
     queryFn: () => api(`/api/cluster/sync/logs${selectedHaLog ? `?file=${encodeURIComponent(selectedHaLog)}` : ''}`),
-    refetchInterval: clusterTab === 'logs' ? 5000 : false
+    enabled: clusterTab === 'history',
+    refetchInterval: 15000
+  });
+  const timelineQuery = useQuery({
+    queryKey: ['ha-timeline'],
+    queryFn: () => api('/api/cluster/timeline'),
+    enabled: clusterTab === 'history',
+    refetchInterval: 15000
   });
   const vipMutation = useMutation({
     mutationFn: payload => postApi('/api/host/network/vip', payload),
@@ -1040,37 +1139,32 @@ function ClusterView({ dashboard }) {
     reader.readAsText(file);
     event.target.value = '';
   };
-  const clusterTabs = isHaMode ? [
-    { id: 'overview', label: 'Visao geral', icon: Activity },
-    { id: 'identity', label: 'Identidade', icon: ShieldCheck },
-    { id: 'vip', label: 'VIP', icon: Network },
-    { id: 'pairing', label: 'Pareamento', icon: UploadCloud },
-    ...(canManageSync ? [{ id: 'sync', label: 'Sync', icon: RefreshCw }] : []),
-    { id: 'logs', label: 'Logs HA', icon: Terminal },
-    { id: 'promotion', label: 'Promocao', icon: GitBranch }
-  ] : [
-    { id: 'overview', label: 'Visao geral', icon: Activity },
-    { id: 'identity', label: 'Identidade', icon: ShieldCheck }
+  const roleChanged = values.nodeRole !== (identity.nodeRole || cluster.nodeRole) || values.deploymentMode !== (identity.deploymentMode || cluster.mode);
+  const clusterTabs = [
+    { id: 'situation', label: 'Situação', icon: Activity },
+    { id: 'history', label: 'Histórico', icon: Clock },
+    { id: 'promotion', label: 'Trocar servidor', icon: GitBranch },
+    ...(canManageSync ? [{ id: 'sync', label: 'Cópia para o reserva', icon: RefreshCw }] : []),
+    { id: 'settings', label: 'Configuração', icon: ShieldCheck }
   ];
-  const activeClusterTab = clusterTabs.some(item => item.id === clusterTab) ? clusterTab : 'overview';
-  const localActivationIsPrimary = values.nodeRole === 'primary';
-  const localActivationLabel = localActivationIsPrimary ? 'Confirmar primary ativo neste servidor' : 'Promover standby para primary';
-  const localActivationReason = lockValues.reason || (localActivationIsPrimary ? 'confirmacao manual do primary local pelo TronSoftOS' : 'promocao manual confirmada no TronSoftOS');
-  const localActivationHelp = localActivationIsPrimary
-    ? 'Use apos boot, atualizacao ou failback para confirmar que este servidor continua sendo o primary e pode manter o VIP/producao.'
-    : 'Use somente quando o primary estiver indisponivel e este standby estiver validado para assumir o VIP/producao.';
-  const localActivationSuccess = localActivationIsPrimary ? 'Primary local confirmado.' : 'Promocao/ativacao registrada.';
+  const activeClusterTab = clusterTabs.some(item => item.id === clusterTab) ? clusterTab : 'situation';
+  const summary = loading ? null : haSummary({ ...dashboard, cluster: { ...cluster, guard } }, { networkWarnings: networkImpact.warnings || [] });
+  const follow = action => {
+    if (!action) return;
+    if (action.view) onOpen(action);
+    else setClusterTab(action.tab);
+  };
   const identityForm = (
-    <Card title="Identidade do no" icon={ShieldCheck}>
+    <Card title="Identificação deste servidor" icon={ShieldCheck}>
       <form
         className="grid gap-3 md:grid-cols-2"
         onSubmit={event => {
           event.preventDefault();
-          saveMutation.mutate(values);
+          if (!roleChanged) saveMutation.mutate(values);
         }}
       >
-        <Field label="Cluster ID" value={values.clusterId} onChange={value => setValue('clusterId', value)} placeholder="cliente-x" />
-        <Field label="Nome do no" value={values.nodeName} onChange={value => setValue('nodeName', value)} placeholder="servidor-01" />
+        <Field label="Nome do conjunto (cluster)" value={values.clusterId} onChange={value => setValue('clusterId', value)} placeholder="cliente-x" />
+        <Field label="Nome deste servidor" value={values.nodeName} onChange={value => setValue('nodeName', value)} placeholder="servidor-01" />
         <label className="block">
           <span className="text-xs font-medium uppercase text-slate-500">Modo</span>
           <select value={values.deploymentMode} onChange={event => setValue('deploymentMode', event.target.value)} className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100">
@@ -1081,17 +1175,24 @@ function ClusterView({ dashboard }) {
         <label className="block">
           <span className="text-xs font-medium uppercase text-slate-500">Papel</span>
           <select value={values.nodeRole} onChange={event => setValue('nodeRole', event.target.value)} className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100">
-            <option value="primary">primary</option>
-            <option value="standby">standby</option>
-            <option value="recovery">recovery</option>
+            <option value="primary">Principal (primary)</option>
+            <option value="standby">Reserva (standby)</option>
+            <option value="recovery">Em recuperação (recovery)</option>
           </select>
         </label>
         <div className="md:col-span-2 flex flex-wrap items-center gap-3">
+          {roleChanged ? (
+            <div className="grid w-full gap-3">
+              <Notice level="warning">Mudar o papel ou o modo altera quem pode atender a loja. {values.nodeRole === 'primary' && identity.nodeRole !== 'primary' ? 'Para este servidor assumir a loja, não mude aqui: use "Trocar servidor", que também prepara os bancos.' : 'Confirme antes em qual servidor a loja está vendendo.'}</Notice>
+              <ConfirmAction label="Salvar a mudança de papel" icon={Save} confirmation="MUDAR PAPEL" tone="amber" disabled={saveMutation.isPending} onConfirm={() => saveMutation.mutate(values)} />
+            </div>
+          ) : (
           <button disabled={saveMutation.isPending} className="inline-flex items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50">
             <Save className="h-4 w-4" />
-            Salvar identidade
+            Salvar
           </button>
-          {saveMutation.isSuccess ? <span className="text-sm text-green-700">Identidade salva.</span> : null}
+          )}
+          {saveMutation.isSuccess ? <span className="text-sm text-green-700">Identificação salva.</span> : null}
           {saveMutation.isError ? <span className="text-sm text-red-700">{saveMutation.error?.message}</span> : null}
         </div>
       </form>
@@ -1100,345 +1201,24 @@ function ClusterView({ dashboard }) {
   if (!isHaMode) {
     return (
       <div className="space-y-5">
-        <SubTabs items={clusterTabs} active={activeClusterTab} onChange={setClusterTab} />
-        {activeClusterTab === 'overview' ? (
-          <Card title="Servidor solo" icon={Server} action={<StatusPill value="disabled" />}>
-            <div className="grid gap-4 lg:grid-cols-[1fr_280px]">
-              <div className="rounded-md border border-sky-200 bg-sky-50 px-3 py-3 text-sm text-sky-800">
-                Este TronSoftOS foi instalado sem alta disponibilidade. As funcoes de VIP, Sync HA, rsync, standby, pareamento e promocao automatica ficam desativadas para este servidor.
-              </div>
-              <div className="grid gap-3 text-sm">
-                {[
-                  ['Modo', 'simple'],
-                  ['No', values.nodeName],
-                  ['Papel', values.nodeRole],
-                  ['Cluster ID', values.clusterId]
-                ].map(([label, value]) => (
-                  <div key={label} className="flex items-center justify-between gap-4 border-b border-slate-100 pb-2">
-                    <span className="text-slate-500">{label}</span>
-                    <span className="text-right font-medium text-slate-950">{value}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </Card>
-        ) : identityForm}
+        <Card title="Este servidor trabalha sozinho" icon={Server}>
+          <p className="text-sm text-slate-700">Não há alta disponibilidade aqui: se este servidor parar, a loja fica sem sistema até ele voltar. Os backups continuam funcionando normalmente.</p>
+          <p className="mt-2 text-sm text-slate-500">Para ter um servidor reserva, é preciso instalar um segundo servidor. Não mude o modo abaixo antes disso.</p>
+        </Card>
+        {identityForm}
       </div>
     );
   }
   return (
     <div className="space-y-5">
       <SubTabs items={clusterTabs} active={activeClusterTab} onChange={setClusterTab} />
-
-      {activeClusterTab === 'overview' ? (
+      {activeClusterTab === 'situation' ? <HaSituation summary={summary} onFollow={follow} cluster={cluster} guard={guard} networkImpact={networkImpact} /> : null}
+      {activeClusterTab === 'history' ? (
         <div className="space-y-5">
-          <div className="grid gap-4 lg:grid-cols-4">
-            <Stat label="Nó atual" value={cluster.nodeName} detail={identity.clusterId || 'cluster local'} icon={Server} tone="sky" />
-            <Stat label="Papel" value={cluster.nodeRole} detail={guard.status || 'guard'} icon={ShieldCheck} tone={guard.canServeProduction ? 'green' : 'amber'} />
-            <Stat label="VIP" value={cluster.vip || '-'} detail={cluster.keepalived?.enabled ? 'keepalived ativo' : 'nao configurado'} icon={Network} tone={cluster.keepalived?.enabled ? 'green' : 'amber'} />
-            <Stat label="Promocao" value={guard.canPromote ? 'liberada' : 'bloqueada'} detail={guard.reason || 'cluster-lock'} icon={GitBranch} tone={guard.canPromote ? 'amber' : 'green'} />
-          </div>
-          <div className="grid gap-5 xl:grid-cols-[1.25fr_0.75fr]">
-            <Card title="Topologia HA" icon={Activity}><Topology dashboard={dashboard} /></Card>
-            <Card title="Estado do cluster" icon={GitBranch}>
-              <dl className="grid gap-3 text-sm">
-                {[
-                  ['Modo', cluster.mode],
-                  ['No', cluster.nodeName],
-                  ['Papel', cluster.nodeRole],
-                  ['Cluster ID', identity.clusterId || '-'],
-                  ['VIP', cluster.vip || 'nao configurado'],
-                  ['Keepalived', cluster.keepalived?.enabled ? 'ativo' : 'nao configurado'],
-                  ['Cluster lock', cluster.lock ? 'presente' : 'ausente'],
-                  ['Guard', guard.status || '-']
-                ].map(([label, value]) => (
-                  <div key={label} className="flex items-center justify-between border-b border-slate-100 pb-2">
-                    <dt className="text-slate-500">{label}</dt>
-                    <dd className="font-medium text-slate-950">{value}</dd>
-                  </div>
-                ))}
-              </dl>
-            </Card>
-          </div>
-          <div className="grid gap-5 xl:grid-cols-3">
-            <Card title="Dono do VIP" icon={Network} action={<StatusPill value={vipCardStatus} />}>
-              <div className="grid gap-3 text-sm">
-                {[
-                  ['VIP', vipStatus.vip || cluster.vip || 'nao configurado'],
-                  ['Este no possui VIP', vipStatus.localPresent ? 'sim' : 'nao'],
-                  ['Esperado neste no', vipLocalExpected],
-                  ['Interface local', vipStatus.localInterface || '-'],
-                  ['Health pelo VIP', vipStatus.reachable ? vipHolderLabel : 'sem resposta'],
-                  ['Papel pelo VIP', vipHolder.nodeRole || '-']
-                ].map(([label, value]) => (
-                  <div key={label} className="flex items-center justify-between gap-4 border-b border-slate-100 pb-2">
-                    <span className="text-slate-500">{label}</span>
-                    <span className="min-w-0 truncate text-right font-medium text-slate-950">{value}</span>
-                  </div>
-                ))}
-              </div>
-              {!vipStatus.vip ? (
-                <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-                  VIP ainda nao configurado para este cluster.
-                </div>
-              ) : vipStatus.ok ? (
-                <div className="mt-4 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700">
-                  VIP coerente com o papel atual do no e respondendo como primary.
-                </div>
-              ) : vipStatus.reachable ? (
-                <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-                  O VIP respondeu, mas revise se o dono e o papel retornado estao corretos.
-                </div>
-              ) : (
-                <div className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-                  O health pelo VIP nao respondeu. Verifique Keepalived, ARP e conectividade local.
-                </div>
-              )}
-            </Card>
-            <Card title="Sync HA" icon={RefreshCw} action={<StatusPill value={isSyncReceiver ? 'receptor' : (syncStatus.status || 'disabled')} />}>
-              <div className="grid gap-3 text-sm">
-                {(isSyncReceiver ? [
-                  ['Status', 'receptor'],
-                  ['Modo', 'recebe dados do primary'],
-                  ['Catalogo recebido', syncStatus.receiver?.latestCatalog?.modifiedAt ? formatDateTime(syncStatus.receiver.latestCatalog.modifiedAt) : 'aguardando'],
-                  ['Backup recebido', syncStatus.receiver?.latestBackup?.modifiedAt ? formatDateTime(syncStatus.receiver.latestBackup.modifiedAt) : 'aguardando'],
-                  ['Diretorio catalogo', syncStatus.receiver?.catalogDir || '/opt/tronsoftos/state/tronfire-catalog'],
-                  ['Diretorio backups', syncStatus.receiver?.backupDir || '/opt/tronfire-storage/firebird/backups']
-                ] : [
-                  ['Status', syncStatus.status || (syncStatus.enabled ? 'enabled' : 'disabled')],
-                  ['Modo', syncStatus.syncMode === 'backup_restore' ? 'seguro backup/restore' : 'fisico rapido'],
-                  ['Automatico', syncStatus.autoEnabled ? 'habilitado' : 'desativado'],
-                  ['Intervalo', syncStatus.intervalMinutes ? `${syncStatus.intervalMinutes} min` : '-'],
-                  ['Standby', syncStatus.standbyHost || 'nao configurado'],
-                  ['Usuario SSH', syncStatus.sshUser || 'tronsoft'],
-                  ['Ultimo sync', syncStatus.lastEvent?.createdAt ? formatDateTime(syncStatus.lastEvent.createdAt) : '-'],
-                  ['Proximo sync', syncStatus.nextRunAt ? formatDateTime(syncStatus.nextRunAt) : '-'],
-                  ['Defasagem', standbyLag === null ? '-' : `${standbyLag} min`],
-                  ['Exit code', syncStatus.lastEvent?.exitCode ?? '-']
-                ]).map(([label, value]) => (
-                  <div key={label} className="flex items-center justify-between gap-4 border-b border-slate-100 pb-2">
-                    <span className="text-slate-500">{label}</span>
-                    <span className="min-w-0 truncate text-right font-medium text-slate-950">{value}</span>
-                  </div>
-                ))}
-              </div>
-              {isSyncReceiver ? (
-                <div className={`mt-4 rounded-md border px-3 py-2 text-sm ${syncStatus.receiver?.latestCatalog ? 'border-green-200 bg-green-50 text-green-700' : 'border-sky-200 bg-sky-50 text-sky-800'}`}>
-                  {syncStatus.receiver?.latestCatalog ? 'Este standby ja recebeu catalogo do primary.' : 'Aguardando a primeira sincronizacao enviada pelo primary.'}
-                </div>
-              ) : syncStatus.status === 'failed' ? (
-                <div className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-                  Ultima sincronizacao falhou. Verifique se o pareamento foi importado no standby e se o SSH para {syncStatus.sshUser || 'tronsoft'}@{syncStatus.standbyHost || 'standby'} esta autorizado.
-                </div>
-              ) : syncStatus.status === 'success' ? (
-                <div className="mt-4 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700">
-                  Ultima sincronizacao concluida com sucesso.
-                </div>
-              ) : syncStatus.enabled ? (
-                <div className="mt-4 rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-800">
-                  Sync configurado. Use a aba Sync para executar uma sincronizacao manual.
-                </div>
-              ) : (
-                <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-                  Sync HA ainda nao esta habilitado.
-                </div>
-              )}
-            </Card>
-            <Card title="Prontidao do standby" icon={ShieldCheck} action={<StatusPill value={standbyReady ? 'READY' : 'atrasado'} />}>
-              <div className="grid gap-3 text-sm">
-                {[
-                  ['Status', standbyReady ? 'Standby READY' : 'Standby atrasado'],
-                  ['Bancos prontos', standbyDatabaseSummary],
-                  ['Ultimo backup recebido', latestBackupReceived ? formatDateTime(latestBackupReceived) : 'aguardando'],
-                  ['Ultimo restore validado', latestRestoreValidated ? formatDateTime(latestRestoreValidated) : 'aguardando'],
-                  ['Tempo de defasagem', standbyLag === null ? '-' : `${standbyLag} min`],
-                  ['Apto para promocao', promotionReady ? 'sim' : 'nao']
-                ].map(([label, value]) => (
-                  <div key={label} className="flex items-center justify-between gap-4 border-b border-slate-100 pb-2">
-                    <span className="text-slate-500">{label}</span>
-                    <span className="min-w-0 truncate text-right font-medium text-slate-950">{value}</span>
-                  </div>
-                ))}
-              </div>
-              <div className={`mt-4 rounded-md border px-3 py-2 text-sm ${promotionReady ? 'border-green-200 bg-green-50 text-green-700' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
-                {promotionReady
-                  ? 'Standby com restore validado dentro da janela configurada.'
-                  : standbyDbStatusKnown && !standbyDbAllReady
-                    ? 'Backup recebido, mas ainda falta restaurar e validar todos os bancos obrigatorios no standby.'
-                    : 'Standby ainda nao deve ser promovido sem validar a defasagem e o ultimo backup recebido.'}
-              </div>
-            </Card>
-            <Card title="Protecao de duplo primary" icon={ShieldCheck} action={<StatusPill value={guard.canHoldVip ? 'online' : 'blocked'} />}>
-              <div className="grid gap-3 text-sm">
-                {[
-                  ['Status', guard.status || '-'],
-                  ['Motivo', guard.reason || '-'],
-                  ['No local', guard.thisNode || values.nodeName],
-                  ['No ativo', guard.activeNode || 'nao definido'],
-                  ['Pode segurar VIP', guard.canHoldVip ? 'sim' : 'nao'],
-                  ['Pode servir producao', guard.canServeProduction ? 'sim' : 'nao'],
-                  ['Pode promover', guard.canPromote ? 'sim' : 'nao']
-                ].map(([label, value]) => (
-                  <div key={label} className="flex items-center justify-between gap-4 border-b border-slate-100 pb-2">
-                    <span className="text-slate-500">{label}</span>
-                    <span className="text-right font-medium text-slate-950">{value}</span>
-                  </div>
-                ))}
-              </div>
-              {guard.returnedFormerPrimary ? <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">Este no parece ser um antigo principal retornando. Ele fica bloqueado para VIP/producao ate ressincronizar.</div> : null}
-            </Card>
-            <Card title="Impacto de rede HA" icon={Network} action={<StatusPill value={networkImpact.vipSameSubnet === false ? 'warning' : 'online'} />}>
-              <div className="grid gap-3 text-sm">
-                {[
-                  ['Interface', networkImpact.current?.interface || '-'],
-                  ['IP real atual', networkImpact.current?.cidr || '-'],
-                  ['VIP', networkImpact.vip || 'nao configurado'],
-                  ['VIP na mesma rede', networkImpact.vipSameSubnet === null || networkImpact.vipSameSubnet === undefined ? '-' : networkImpact.vipSameSubnet ? 'sim' : 'nao'],
-                  ['Sync HA standby', networkImpact.sync?.standbyHost || 'nao configurado'],
-                  ['Cloudflare Tunnel', networkImpact.cloudflare?.enabled ? 'configurado' : 'nao configurado']
-                ].map(([label, value]) => (
-                  <div key={label} className="flex items-center justify-between gap-4 border-b border-slate-100 pb-2">
-                    <span className="text-slate-500">{label}</span>
-                    <span className="text-right font-medium text-slate-950">{value}</span>
-                  </div>
-                ))}
-              </div>
-              {networkImpact.warnings?.length ? (
-                <div className="mt-4 grid gap-2">
-                  {networkImpact.warnings.map((item, index) => (
-                    <div key={`${item.message}-${index}`} className={`rounded-md border px-3 py-2 text-sm ${item.level === 'danger' ? 'border-red-200 bg-red-50 text-red-700' : item.level === 'warning' ? 'border-amber-200 bg-amber-50 text-amber-800' : 'border-sky-200 bg-sky-50 text-sky-800'}`}>
-                      {item.message}
-                    </div>
-                  ))}
-                </div>
-              ) : <div className="mt-4 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700">Nenhum impacto critico detectado para a configuracao atual.</div>}
-            </Card>
-          </div>
-        </div>
-      ) : null}
-
-      {activeClusterTab === 'identity' ? identityForm : null}
-
-      {activeClusterTab === 'pairing' ? (
-        <Card title="Pareamento HA" icon={ShieldCheck}>
-          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-            <div>
-              <div className="text-sm font-semibold text-slate-900">Arquivo do no principal</div>
-              <div className="mt-1 text-sm text-slate-500">
-                {canExportPairing ? 'Exporte deste no ativo para parear um standby.' : 'Importe no standby o arquivo exportado pelo no ativo.'}
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
-              {canImportPairing ? (
-                <label className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800">
-                  <UploadCloud className="h-4 w-4" />
-                  Importar arquivo
-                  <input type="file" accept=".env,text/plain" className="hidden" onChange={importPairingFile} />
-                </label>
-              ) : null}
-              {canExportPairing ? (
-                <a href="/api/cluster/pairing-file" className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-200 px-3 py-2 text-sm font-medium hover:bg-slate-50">
-                  <UploadCloud className="h-4 w-4" />
-                  Exportar arquivo
-                </a>
-              ) : null}
-            </div>
-          </div>
-          {!canExportPairing && !canImportPairing ? (
-            <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
-              Pareamento indisponivel para o estado atual do no.
-            </div>
-          ) : null}
-          {pairingImportMutation.isSuccess ? (
-            <div className="mt-4 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700">
-              <div className="font-medium">{pairingImportMutation.data?.runtime?.verified ? 'Pareamento validado com sucesso.' : 'Pareamento importado.'}</div>
-              <div className="mt-1">
-                Chave SSH do primary: {pairingImportMutation.data?.sshKeyImported ? 'importada no authorized_keys' : 'nao encontrada no arquivo importado'}.
-              </div>
-              <div className="mt-1">{pairingImportMutation.data?.runtime?.verified ? 'Backend e worker recarregados. Firebird, PostgreSQL e Redis preservados.' : 'Validacao dos servicos ainda pendente.'}</div>
-              {pairingImportMutation.data?.paths?.authorizedKeys ? (
-                <div className="mt-1 truncate font-mono text-xs">{pairingImportMutation.data.paths.authorizedKeys}</div>
-              ) : null}
-              {pairingImportMutation.data?.keepalived ? (
-                <div className="mt-3 flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    disabled={vipMutation.isPending}
-                    onClick={() => vipMutation.mutate({
-                      interfaceName: vipValues.interfaceName,
-                      vipCidr: pairingImportMutation.data.keepalived.vipCidr,
-                      routerId: pairingImportMutation.data.keepalived.routerId,
-                      authPass: '',
-                      nodeState: 'BACKUP',
-                      priority: values.nodeRole === 'primary' ? 150 : 100
-                    })}
-                    className="inline-flex items-center justify-center gap-2 rounded-md bg-green-700 px-3 py-2 text-sm font-medium text-white hover:bg-green-800 disabled:opacity-50"
-                  >
-                    <Network className="h-4 w-4" />
-                    Aplicar VIP importado neste no
-                  </button>
-                  <span className="text-xs text-green-800">
-                    Usa {pairingImportMutation.data.keepalived.vipCidr}, interface {vipValues.interfaceName} e prioridade {values.nodeRole === 'primary' ? 150 : 100}.
-                  </span>
-                </div>
-              ) : null}
-              {vipMutation.isSuccess ? <div className="mt-2 text-sm font-medium">VIP aplicado. Reinicie TronSoftOS para recarregar as variaveis do no.</div> : null}
-              {vipMutation.isError ? <div className="mt-2 text-sm text-red-700">{vipMutation.error.message}</div> : null}
-            </div>
-          ) : null}
-          {pairingImportMutation.isError ? (
-            <div className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-              {pairingImportMutation.error.message}
-            </div>
-          ) : null}
-        </Card>
-      ) : null}
-
-      {activeClusterTab === 'vip' ? (
-      <Card title="VIP Keepalived" icon={Network} action={<StatusPill value={cluster.keepalived?.enabled ? 'online' : 'disabled'} />}>
-        <form
-          className="grid gap-3 md:grid-cols-2"
-          onSubmit={event => {
-            event.preventDefault();
-            vipMutation.mutate(vipValues);
-          }}
-        >
-          <div className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-800 md:col-span-2">
-            VIP/CIDR, Router ID e senha VRRP sao dados do cluster e acompanham o arquivo de pareamento exportado pelo primary. Interface e prioridade continuam sendo configuracao local deste no.
-          </div>
-          <Field label="VIP/CIDR do cluster" value={vipValues.vipCidr} onChange={value => setVipValue('vipCidr', value)} placeholder="192.168.1.200/24" />
-          <Field label="Router ID do cluster" type="number" value={vipValues.routerId} onChange={value => setVipValue('routerId', Number(value || 51))} placeholder="51" />
-          <Field label="Senha VRRP do cluster" type="password" value={vipValues.authPass} onChange={value => setVipValue('authPass', value)} placeholder="importada do primary ou 6 a 32 caracteres" />
-          <Field label="Interface local" value={vipValues.interfaceName} onChange={value => setVipValue('interfaceName', value)} placeholder="eth0, ens18" />
-          <label className="block">
-            <span className="text-xs font-medium uppercase text-slate-500">Papel Keepalived</span>
-            <select value={vipValues.nodeState} onChange={event => setVipValue('nodeState', event.target.value)} className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100">
-              <option value="MASTER">MASTER</option>
-              <option value="BACKUP">BACKUP</option>
-            </select>
-          </label>
-          <Field label="Prioridade local" type="number" value={vipValues.priority} onChange={value => setVipValue('priority', Number(value || 100))} placeholder="primary 150, standby 100" />
-          <div className="md:col-span-2 flex flex-wrap items-center gap-3">
-            <button disabled={vipMutation.isPending} className="inline-flex items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50">
-              <Save className="h-4 w-4" />
-              Aplicar VIP
-            </button>
-            {vipMutation.isSuccess ? <StatusPill value="online" /> : null}
-            {vipMutation.isError ? <span className="text-sm text-red-700">{vipMutation.error.message}</span> : null}
-          </div>
-          {vipMutation.data?.reloadRequired ? (
-            <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 md:col-span-2">
-              Keepalived atualizado. Reinicie TronSoftOS e apps gerenciados para recarregar variaveis sincronizadas.
-            </div>
-          ) : null}
-          <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 md:col-span-2">
-            O primary normalmente usa prioridade 150 e o standby 100. Ajuste a interface local conforme o nome real da placa de rede neste host.
-          </div>
-        </form>
-      </Card>
-      ) : null}
-
-      {activeClusterTab === 'logs' ? (
+          <HaHistory query={timelineQuery} />
+          <details className="rounded-lg border border-slate-200 bg-white p-4 shadow-soft">
+            <summary className="cursor-pointer text-sm font-semibold text-slate-900">Registros técnicos da cópia (para o suporte)</summary>
+            <div className="mt-4">
         <div className="grid gap-5 xl:grid-cols-[360px_1fr]">
           <Card title="Logs do Sync HA" icon={Terminal} action={<StatusPill value={haLogsQuery.data?.selected?.status || 'logs'} />}>
             <div className="mb-3 text-xs text-slate-500">
@@ -1485,114 +1265,29 @@ function ClusterView({ dashboard }) {
             </pre>
           </Card>
         </div>
-      ) : null}
-
-      {activeClusterTab === 'promotion' ? (
-        <div className="grid gap-5 xl:grid-cols-2">
-      <Card title="Failover automatico" icon={RefreshCw} action={<StatusPill value={failoverValues.enabled ? 'automatico' : 'manual'} />}>
-        <form
-          className="grid gap-3"
-          onSubmit={event => {
-            event.preventDefault();
-            failoverMutation.mutate(failoverValues);
-          }}
-        >
-          <Checkbox label="Promover standby automaticamente quando o primary cair" checked={failoverValues.enabled} onChange={value => setFailoverValue('enabled', value)} />
-          <Field label="Health real do primary" value={failoverValues.primaryHealthUrl} onChange={value => setFailoverValue('primaryHealthUrl', value)} placeholder="http://192.168.1.10:8080/health" />
-          <div className="grid gap-3 md:grid-cols-2">
-            <Field label="Tempo para assumir" type="number" value={failoverValues.timeoutSeconds} onChange={value => setFailoverValue('timeoutSeconds', Number(value || 60))} placeholder="60" />
-            <Field label="Intervalo de checagem" type="number" value={failoverValues.checkIntervalSeconds} onChange={value => setFailoverValue('checkIntervalSeconds', Number(value || 5))} placeholder="5" />
-          </div>
-          <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
-            {failover.primaryDownSince
-              ? `Primary indisponivel ha ${failover.elapsedSeconds || 0}s. ${failover.enabled ? `Promocao automatica em ${failover.remainingSeconds ?? 0}s se o standby estiver READY.` : 'Modo manual: nenhuma promocao automatica sera executada.'}`
-              : failover.watchdogActive
-                ? 'Watchdog ativo no standby. Aguardando queda do primary.'
-                : 'Watchdog ativo somente em no standby HA.'}
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <button disabled={failoverMutation.isPending} className="inline-flex items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50">
-              <Save className="h-4 w-4" />
-              Salvar failover
-            </button>
-            {failoverMutation.isSuccess ? <StatusPill value="online" /> : null}
-            {failoverMutation.isError ? <span className="text-sm text-red-700">{failoverMutation.error.message}</span> : null}
-          </div>
-        </form>
-      </Card>
-      <Card title="Controle de promocao" icon={ShieldCheck} action={<StatusPill value={lockValues.allow_promotion ? 'warning' : 'disabled'} />}>
-        <form
-          className="grid gap-3 md:grid-cols-2"
-          onSubmit={event => {
-            event.preventDefault();
-            lockMutation.mutate(lockValues);
-          }}
-        >
-          <Field label="Cluster" value={lockValues.cluster} readOnly placeholder="cliente-x" />
-          <Field label="Nó atual" value={lockValues.this_node} readOnly placeholder="servidor-02" />
-          <Field label="No ativo" value={lockValues.active_node} readOnly placeholder="servidor-01" />
-          <Field label="Ultimo standby valido" value={lockValues.last_valid_standby} onChange={value => setLockValue('last_valid_standby', value)} placeholder="2026-05-28 10:30" />
-          <label className="block md:col-span-2">
-            <span className="text-xs font-medium uppercase text-slate-500">Motivo/confirmacao</span>
-            <textarea value={lockValues.reason} onChange={event => setLockValue('reason', event.target.value)} className="mt-1 h-20 w-full rounded-md border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100" placeholder="Ex: primary parado para manutencao, standby validado" />
-          </label>
-          <div className="md:col-span-2 flex flex-wrap items-center gap-3">
-            <button type="button" disabled={lockMutation.isPending} onClick={() => lockMutation.mutate({ ...lockValues, allow_promotion: true })} className="inline-flex items-center justify-center gap-2 rounded-md bg-amber-600 px-3 py-2 text-sm font-medium text-white hover:bg-amber-700 disabled:opacity-50">
-              <ShieldCheck className="h-4 w-4" />
-              Permitir promocao
-            </button>
-            <button type="button" disabled={blockMutation.isPending} onClick={() => blockMutation.mutate(lockValues.reason || 'promocao bloqueada pelo TronSoftOS')} className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-200 px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-50">
-              <XCircle className="h-4 w-4" />
-              Bloquear promocao
-            </button>
-            <button disabled={lockMutation.isPending} className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-200 px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-50">
-              <Save className="h-4 w-4" />
-              Salvar trava
-            </button>
-          </div>
-          {lockMutation.isSuccess || blockMutation.isSuccess ? <div className="rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700 md:col-span-2">Cluster-lock atualizado.</div> : null}
-          {lockMutation.isError || blockMutation.isError ? <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 md:col-span-2">{lockMutation.error?.message || blockMutation.error?.message}</div> : null}
-        </form>
-      </Card>
-      <Card title="Protecao de duplo primary" icon={ShieldCheck} action={<StatusPill value={guard.canHoldVip ? 'online' : 'blocked'} />}>
-        <div className="grid gap-3 text-sm">
-          {[
-            ['Status', guard.status || '-'],
-            ['Motivo', guard.reason || '-'],
-            ['No local', guard.thisNode || values.nodeName],
-            ['No ativo', guard.activeNode || 'nao definido'],
-            ['Pode segurar VIP', guard.canHoldVip ? 'sim' : 'nao'],
-            ['Pode servir producao', guard.canServeProduction ? 'sim' : 'nao'],
-            ['Pode promover', guard.canPromote ? 'sim' : 'nao'],
-            ['Ativacao local', guard.localActivationRequired ? (guard.localActivationValid ? 'valida' : 'pendente') : 'nao exigida']
-          ].map(([label, value]) => (
-            <div key={label} className="flex items-center justify-between gap-4 border-b border-slate-100 pb-2">
-              <span className="text-slate-500">{label}</span>
-              <span className="text-right font-medium text-slate-950">{value}</span>
             </div>
-          ))}
-        </div>
-        {guard.returnedFormerPrimary ? <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">Este nó parece ser um antigo principal retornando. Ele fica bloqueado para VIP/producao ate ressincronizar.</div> : null}
-        <div className="mt-4 flex flex-wrap items-center gap-3">
-          <button type="button" disabled={activateMutation.isPending || (!guard.canPromote && values.deploymentMode === 'ha' && values.nodeRole === 'standby')} onClick={() => activateMutation.mutate(localActivationReason)} className="inline-flex items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50">
-            <ShieldCheck className="h-4 w-4" />
-            {localActivationLabel}
-          </button>
-          <button type="button" disabled={recoveryMutation.isPending} onClick={() => recoveryMutation.mutate(lockValues.reason || 'nó retornou e sera ressincronizado antes de voltar ao cluster')} className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-200 px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-50">
-            <XCircle className="h-4 w-4" />
-            Colocar em recuperacao
-          </button>
-        </div>
-        <div className="mt-2 text-xs text-slate-500">{localActivationHelp}</div>
-        {activateMutation.isSuccess || recoveryMutation.isSuccess ? <div className="mt-3 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700">{activateMutation.isSuccess ? localActivationSuccess : 'No local colocado em recuperacao.'}</div> : null}
-        {activateMutation.isError || recoveryMutation.isError ? <div className="mt-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{activateMutation.error?.message || recoveryMutation.error?.message}</div> : null}
-      </Card>
+          </details>
         </div>
       ) : null}
-
+      {activeClusterTab === 'promotion' ? (
+        <HaSwitch
+          summary={summary}
+          role={identity.nodeRole || cluster.nodeRole}
+          guard={guard}
+          reason={lockValues.reason}
+          onReason={value => setLockValue('reason', value)}
+          onAllow={() => lockMutation.mutate({ ...lockValues, allow_promotion: true })}
+          onBlock={() => blockMutation.mutate(lockValues.reason || 'promocao bloqueada pelo TronSystem')}
+          onActivate={() => activateMutation.mutate(lockValues.reason)}
+          onRecovery={() => recoveryMutation.mutate(lockValues.reason)}
+          pending={lockMutation.isPending || blockMutation.isPending || activateMutation.isPending || recoveryMutation.isPending}
+          error={lockMutation.error || blockMutation.error || activateMutation.error || recoveryMutation.error}
+          done={activateMutation.isSuccess ? 'Este servidor foi confirmado como principal.' : recoveryMutation.isSuccess ? 'Este servidor foi colocado em recuperação.' : null}
+          onOpen={onOpen}
+        />
+      ) : null}
       {activeClusterTab === 'sync' ? (
-        canManageSync ? (
-      <Card title="Sync HA" icon={RefreshCw} action={<StatusPill value={sync.sshValidated ? 'automatico' : syncValues.standbyHost ? 'SSH pendente' : 'configurar'} />}>
+      <Card title="Cópia para o reserva (sync)" icon={RefreshCw} action={<StatusPill value={sync.sshValidated ? 'automatico' : syncValues.standbyHost ? 'SSH pendente' : 'configurar'} />}>
         <form
           className="grid gap-3 md:grid-cols-2"
           onSubmit={event => {
@@ -1605,7 +1300,7 @@ function ClusterView({ dashboard }) {
               <div>
                 <div className="text-sm font-medium text-slate-950">{sync.sshValidated ? 'Sincronizacao automatica ativa' : 'Sincronizacao aguardando validacao SSH'}</div>
                 <div className="mt-1 text-xs text-slate-500">
-                  O modo fisico rapido usa nbackup + rsync pela rede de sync a cada 3 minutos. O modo seguro usa backup validado + restore no standby.
+                  Os bancos vão deste servidor para o reserva a cada 3 minutos, sem parar a loja.
                 </div>
               </div>
               <div className="rounded-md border border-slate-200 bg-white px-3 py-2 text-sm">
@@ -1613,11 +1308,7 @@ function ClusterView({ dashboard }) {
                 <div className="mt-1 font-semibold text-slate-950">3 minutos</div>
               </div>
             </div>
-            <div className="mt-2 text-xs text-slate-500">
-              {sync.sshValidated
-                ? 'O automatico roda somente no primary/ativo e nao inicia outro sync se ja houver um job em execucao. Esse ciclo continuo mantem o standby pronto para failover.'
-                : 'Importe o pareamento no standby. O TronSoftOS testa a chave automaticamente e libera o agendamento assim que o acesso SSH for aceito.'}
-            </div>
+            {sync.sshValidated ? null : <div className="mt-2 text-xs text-slate-500">Importe o arquivo de pareamento no reserva. A permissão é testada sozinha.</div>}
           </div>
           <label className="block">
             <span className="text-xs font-medium uppercase text-slate-500">Modo de sincronismo</span>
@@ -1626,17 +1317,22 @@ function ClusterView({ dashboard }) {
               onChange={event => setSyncValue('syncMode', event.target.value)}
               className="mt-1 w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100"
             >
-              <option value="physical">Fisico rapido: nbackup + rsync</option>
-              <option value="backup_restore">Seguro: backup validado + restore</option>
+              <option value="physical">Rápido: envia só o que mudou (nbackup + rsync)</option>
+              <option value="backup_restore">Completo: backup validado + restauração</option>
             </select>
           </label>
-          <Field label="Host/IP standby na rede de sync" value={syncValues.standbyHost} onChange={value => setSyncValue('standbyHost', value)} placeholder="10.0.0.2" />
+          <Field label="IP do servidor reserva" value={syncValues.standbyHost} onChange={value => setSyncValue('standbyHost', value)} placeholder="10.0.0.2" />
+          <details className="md:col-span-2">
+            <summary className="cursor-pointer text-sm font-medium text-slate-700">Opções avançadas</summary>
+            <div className="mt-3 grid gap-3 md:grid-cols-2">
           <Field label="Usuario SSH" value={syncValues.sshUser} onChange={value => setSyncValue('sshUser', value)} placeholder="tronsoft" />
           <Field label="Porta SSH" type="number" value={syncValues.sshPort} onChange={value => setSyncValue('sshPort', Number(value || 22))} placeholder="22" />
           <Field label="Backups locais" value={syncValues.backupDir} onChange={value => setSyncValue('backupDir', value)} placeholder="/opt/tronfire-storage/firebird/backups" />
           <Field label="Destino backups standby" value={syncValues.remoteBackupDir} onChange={value => setSyncValue('remoteBackupDir', value)} placeholder="/opt/tronfire-storage/firebird/backups" />
           <Field label="Catalogo local" value={syncValues.catalogDir} onChange={value => setSyncValue('catalogDir', value)} placeholder="/opt/tronsoftos/state/tronfire-catalog" />
           <Field label="Destino catalogo standby" value={syncValues.remoteCatalogDir} onChange={value => setSyncValue('remoteCatalogDir', value)} placeholder="/tmp/tronfire-catalog" />
+            </div>
+          </details>
           <div className="md:col-span-2 flex flex-wrap items-center gap-3">
             <button disabled={syncMutation.isPending} className="inline-flex items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50">
               <Save className="h-4 w-4" />
@@ -1654,19 +1350,156 @@ function ClusterView({ dashboard }) {
         </form>
         {syncJobQuery.data ? <InlineTerminal job={syncJobQuery.data} /> : null}
       </Card>
-        ) : (
-          <Card title="Sync HA" icon={RefreshCw} action={<StatusPill value="disabled" />}>
-            <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-              Sync HA deve ser configurado e executado somente no no primary/ativo. Este no nao esta autorizado a enviar dados para standby.
+      ) : null}
+      {activeClusterTab === 'settings' ? (
+        <div className="space-y-5">
+          <Notice level="info">Estas opções são usadas na instalação ou quando um servidor é trocado. No dia a dia, não é preciso mexer aqui.</Notice>
+          <div className="grid items-start gap-5 xl:grid-cols-2">
+            {identityForm}
+      <Card title="Troca automática (failover)" icon={RefreshCw}>
+        <form
+          className="grid gap-3"
+          onSubmit={event => {
+            event.preventDefault();
+            failoverMutation.mutate(failoverValues);
+          }}
+        >
+          <Checkbox label="O reserva assume sozinho quando o principal cair" checked={failoverValues.enabled} onChange={value => setFailoverValue('enabled', value)} />
+          <Field label="Endereço de verificação do principal (IP real, não o da loja)" value={failoverValues.primaryHealthUrl} onChange={value => setFailoverValue('primaryHealthUrl', value)} placeholder="http://192.168.1.10:8080/health" />
+          <div className="grid gap-3 md:grid-cols-2">
+            <Field label="Esperar antes de assumir (segundos)" type="number" value={failoverValues.timeoutSeconds} onChange={value => setFailoverValue('timeoutSeconds', Number(value || 60))} placeholder="60" />
+            <Field label="Verificar a cada (segundos)" type="number" value={failoverValues.checkIntervalSeconds} onChange={value => setFailoverValue('checkIntervalSeconds', Number(value || 5))} placeholder="5" />
+          </div>
+          <div className="text-sm text-slate-500">{values.nodeRole === 'standby' ? 'Vale neste servidor, que é quem vigia o principal.' : 'Só tem efeito no servidor reserva. Para mudar, abra o painel dele.'}</div>
+          <div className="flex flex-wrap items-center gap-3">
+            <button disabled={failoverMutation.isPending} className="inline-flex items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50">
+              <Save className="h-4 w-4" />
+              Salvar troca automática
+            </button>
+            {failoverMutation.isSuccess ? <StatusPill value="online" /> : null}
+            {failoverMutation.isError ? <span className="text-sm text-red-700">{failoverMutation.error.message}</span> : null}
+          </div>
+        </form>
+      </Card>
+
+        <Card title="Pareamento dos dois servidores" icon={ShieldCheck}>
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <div>
+              <div className="text-sm font-semibold text-slate-900">Arquivo do principal</div>
+              <div className="mt-1 text-sm text-slate-500">
+                {canExportPairing ? 'Exporte daqui e importe no painel do reserva. O arquivo contém senhas: não envie por mensagem e apague depois de usar.' : 'Importe aqui o arquivo exportado pelo principal. Ele contém senhas: apague depois de usar.'}
+              </div>
             </div>
-          </Card>
-        )
+            <div className="flex flex-wrap items-center gap-3">
+              {canImportPairing ? (
+                <label className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800">
+                  <UploadCloud className="h-4 w-4" />
+                  Importar arquivo
+                  <input type="file" accept=".env,text/plain" className="hidden" onChange={importPairingFile} />
+                </label>
+              ) : null}
+              {canExportPairing ? (
+                <a href="/api/cluster/pairing-file" className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-200 px-3 py-2 text-sm font-medium hover:bg-slate-50">
+                  <UploadCloud className="h-4 w-4" />
+                  Exportar arquivo
+                </a>
+              ) : null}
+            </div>
+          </div>
+          {!canExportPairing && !canImportPairing ? (
+            <div className="mt-4 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
+              O pareamento não está disponível na situação atual deste servidor.
+            </div>
+          ) : null}
+          {pairingImportMutation.isSuccess ? (
+            <div className="mt-4 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700">
+              <div className="font-medium">{pairingImportMutation.data?.runtime?.verified ? 'Pareamento validado com sucesso.' : 'Pareamento importado.'}</div>
+              <div className="mt-1">
+                Chave SSH do primary: {pairingImportMutation.data?.sshKeyImported ? 'importada no authorized_keys' : 'nao encontrada no arquivo importado'}.
+              </div>
+              <div className="mt-1">{pairingImportMutation.data?.runtime?.verified ? 'Backend e worker recarregados. Firebird, PostgreSQL e Redis preservados.' : 'Validacao dos servicos ainda pendente.'}</div>
+              {pairingImportMutation.data?.paths?.authorizedKeys ? (
+                <div className="mt-1 truncate font-mono text-xs">{pairingImportMutation.data.paths.authorizedKeys}</div>
+              ) : null}
+              {pairingImportMutation.data?.keepalived ? (
+                <div className="mt-3 flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    disabled={vipMutation.isPending}
+                    onClick={() => vipMutation.mutate({
+                      interfaceName: vipValues.interfaceName,
+                      vipCidr: pairingImportMutation.data.keepalived.vipCidr,
+                      routerId: pairingImportMutation.data.keepalived.routerId,
+                      authPass: '',
+                      nodeState: 'BACKUP',
+                      priority: values.nodeRole === 'primary' ? 150 : 100
+                    })}
+                    className="inline-flex items-center justify-center gap-2 rounded-md bg-green-700 px-3 py-2 text-sm font-medium text-white hover:bg-green-800 disabled:opacity-50"
+                  >
+                    <Network className="h-4 w-4" />
+                    Aplicar VIP importado neste no
+                  </button>
+                  <span className="text-xs text-green-800">
+                    Usa {pairingImportMutation.data.keepalived.vipCidr}, interface {vipValues.interfaceName} e prioridade {values.nodeRole === 'primary' ? 150 : 100}.
+                  </span>
+                </div>
+              ) : null}
+              {vipMutation.isSuccess ? <div className="mt-2 text-sm font-medium">VIP aplicado. Reinicie TronSoftOS para recarregar as variaveis do no.</div> : null}
+              {vipMutation.isError ? <div className="mt-2 text-sm text-red-700">{vipMutation.error.message}</div> : null}
+            </div>
+          ) : null}
+          {pairingImportMutation.isError ? (
+            <div className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+              {pairingImportMutation.error.message}
+            </div>
+          ) : null}
+        </Card>
+
+      <Card title="Endereço da loja (VIP)" icon={Network}>
+        <form
+          className="grid gap-3 md:grid-cols-2"
+          onSubmit={event => {
+            event.preventDefault();
+          }}
+        >
+          <div className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-800 md:col-span-2">
+            É o IP que os caixas usam. Endereço, Router ID e senha são iguais nos dois servidores e vêm no arquivo de pareamento. A placa de rede e a prioridade são de cada servidor.
+          </div>
+          <Field label="VIP/CIDR do cluster" value={vipValues.vipCidr} onChange={value => setVipValue('vipCidr', value)} placeholder="192.168.1.200/24" />
+          <Field label="Router ID do cluster" type="number" value={vipValues.routerId} onChange={value => setVipValue('routerId', Number(value || 51))} placeholder="51" />
+          <Field label="Senha VRRP do cluster" type="password" value={vipValues.authPass} onChange={value => setVipValue('authPass', value)} placeholder="importada do primary ou 6 a 32 caracteres" />
+          <Field label="Interface local" value={vipValues.interfaceName} onChange={value => setVipValue('interfaceName', value)} placeholder="eth0, ens18" />
+          <label className="block">
+            <span className="text-xs font-medium uppercase text-slate-500">Papel Keepalived</span>
+            <select value={vipValues.nodeState} onChange={event => setVipValue('nodeState', event.target.value)} className="mt-1 w-full rounded-md border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100">
+              <option value="MASTER">MASTER</option>
+              <option value="BACKUP">BACKUP</option>
+            </select>
+          </label>
+          <Field label="Prioridade local" type="number" value={vipValues.priority} onChange={value => setVipValue('priority', Number(value || 100))} placeholder="primary 150, standby 100" />
+          <div className="md:col-span-2 flex flex-wrap items-center gap-3">
+            <ConfirmAction label="Aplicar o endereço da loja" icon={Save} confirmation="APLICAR ENDERECO" tone="amber" disabled={vipMutation.isPending} onConfirm={() => vipMutation.mutate(vipValues)} />
+            {vipMutation.isSuccess ? <StatusPill value="online" /> : null}
+            {vipMutation.isError ? <span className="text-sm text-red-700">{vipMutation.error.message}</span> : null}
+          </div>
+          {vipMutation.data?.reloadRequired ? (
+            <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800 md:col-span-2">
+              Keepalived atualizado. Reinicie TronSoftOS e apps gerenciados para recarregar variaveis sincronizadas.
+            </div>
+          ) : null}
+          <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 md:col-span-2">
+            Normalmente o principal usa MASTER e prioridade 150; o reserva, BACKUP e prioridade 100.
+          </div>
+        </form>
+      </Card>
+          </div>
+        </div>
       ) : null}
     </div>
   );
 }
 
-function BackupsView({ dashboard }) {
+function BackupsView({ dashboard, loading, onOpen }) {
   const queryClient = useQueryClient();
   const [googleAuthPolling, setGoogleAuthPolling] = useState(false);
   const rcloneQuery = useQuery({ queryKey: ['rclone-settings'], queryFn: () => api('/api/backups/rclone') });
@@ -1679,25 +1512,15 @@ function BackupsView({ dashboard }) {
     refetchInterval: query => (googleAuthPolling && !driveConfigured && query.state.data?.configured !== false ? 5000 : false)
   });
   const centralGoogle = centralGoogleQuery.data || {};
-  const remoteBackupsQuery = useQuery({ queryKey: ['rclone-remote-backups'], queryFn: () => api('/api/backups/rclone/remote-files'), enabled: driveConfigured, staleTime: 30000 });
+  const remoteBackupsQuery = useQuery({ queryKey: ['rclone-remote-backups'], queryFn: () => api('/api/backups/rclone/remote-files'), enabled: driveConfigured, retry: false, staleTime: 30000 });
   const quota = dashboard.backups.quota;
-  const quotaLabel = quota?.ok === false
-    ? `Quota Google Drive: ${quota.error}`
-    : quota
-      ? `Quota Google Drive: ${formatBytes(quota.free)} livres de ${formatBytes(quota.total)} (${quota.percentUsed}% usado)`
-      : 'Quota Google Drive: aguardando configuracao';
+  const uploadStatusQuery = useQuery({ queryKey: ['rclone-upload-status'], queryFn: () => api('/api/backups/rclone/upload-status'), refetchInterval: 30000 });
+  const [tab, setTab] = useState('situation');
+  const [rules, setRules] = useState(null);
+  const [search, setSearch] = useState('');
   const googleAccountEmail = rclone.accountEmail || centralGoogle.account?.accountEmail || centralGoogle.accountEmail || '';
-  const googleAccountLabel = googleAccountEmail
-    ? `Conta Google: ${googleAccountEmail}`
-    : centralGoogle.connected || driveConfigured
-      ? 'Conta Google: e-mail nao informado. Autentique novamente apos atualizar a Central.'
-      : 'Conta Google: aguardando autenticacao';
-  const tokenStatus = rclone.tokenStatus || {};
-  const needsGoogleReconnect = quota?.code === 'google_drive_auth_expired' || (tokenStatus.configured && !tokenStatus.hasRefreshToken);
   const centralConnectedPendingApply = Boolean(centralGoogle.connected && !driveConfigured);
-  const remoteFiles = remoteBackupsQuery.data?.files || [];
   const [downloadJobId, setDownloadJobId] = useState(null);
-  const [cleanupConfirmOpen, setCleanupConfirmOpen] = useState(false);
   const [centralApplyAttemptKey, setCentralApplyAttemptKey] = useState('');
   const values = {
     enabled: rclone.enabled || false,
@@ -1710,6 +1533,9 @@ function BackupsView({ dashboard }) {
     remoteRetentionDays: rclone.remoteRetentionDays || 3,
     cleanupBackupTrash: rclone.cleanupBackupTrash === true,
     configContent: ''
+  };
+  const refreshDrive = () => {
+    for (const key of ['dashboard', 'rclone-settings', 'rclone-remote-backups', 'rclone-upload-status', 'central-google-oauth', 'events']) queryClient.invalidateQueries({ queryKey: [key] });
   };
   const centralApplyMutation = useMutation({
     mutationFn: () => postApi('/api/backups/google/central/apply', values),
@@ -1746,14 +1572,23 @@ function BackupsView({ dashboard }) {
       if (data.authUrl) window.open(data.authUrl, '_blank', 'noopener,noreferrer');
     }
   });
-  const resetAuthMutation = useMutation({
-    mutationFn: () => postApi('/api/backups/rclone/reset-auth'),
+  // A autorizacao antiga precisa sair antes: com ela presente, a nova nao e aplicada aqui.
+  const reconnectMutation = useMutation({
+    mutationFn: async () => {
+      await postApi('/api/backups/rclone/reset-auth');
+      return postApi('/api/backups/google/central/start', { remote: values.remote, path: values.path });
+    },
+    onSuccess: data => {
+      setGoogleAuthPolling(true);
+      if (data.authUrl) window.open(data.authUrl, '_blank', 'noopener,noreferrer');
+    },
+    onSettled: () => refreshDrive()
+  });
+  const rulesMutation = useMutation({
+    mutationFn: next => patchApi('/api/backups/rclone', { ...values, accountEmail: rclone.accountEmail, ...next }),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['dashboard'] });
-      queryClient.invalidateQueries({ queryKey: ['rclone-settings'] });
-      queryClient.invalidateQueries({ queryKey: ['rclone-remote-backups'] });
-      queryClient.invalidateQueries({ queryKey: ['central-google-oauth'] });
-      queryClient.invalidateQueries({ queryKey: ['events'] });
+      setRules(null);
+      refreshDrive();
     }
   });
   const cleanupMutation = useMutation({
@@ -1785,107 +1620,137 @@ function BackupsView({ dashboard }) {
     centralApplyMutation.mutate();
   }, [centralApplyKey, centralApplyAttemptKey, centralApplyMutation, centralConnectedPendingApply]);
 
+  const remoteFiles = remoteBackupsQuery.data?.files || null;
+  const waiting = loading || rcloneQuery.isPending || uploadStatusQuery.isPending || (driveConfigured && remoteBackupsQuery.isPending);
+  const summary = driveSummary({
+    rclone, quota, upload: uploadStatusQuery.data, central: centralGoogleQuery.data, centralError: centralGoogleQuery.isError,
+    remoteFiles, localFiles: dashboard.backups.recentFiles || [], nodeRole: dashboard.cluster.nodeRole, loading: waiting
+  });
+  const { headline, problems, arrival, space, keep } = summary;
+  const currentRules = { remoteRetentionDays: values.remoteRetentionDays, cleanupBackupTrash: values.cleanupBackupTrash, enabled: values.enabled, ...rules };
+  const daysValid = Number.isInteger(currentRules.remoteRetentionDays) && currentRules.remoteRetentionDays >= 1 && currentRules.remoteRetentionDays <= 365;
+  const beyond = daysValid && currentRules.remoteRetentionDays < values.remoteRetentionDays ? filesBeyond(remoteFiles, currentRules.remoteRetentionDays) : null;
+  const deletes = Boolean((beyond && (beyond.count || !remoteFiles)) || (currentRules.cleanupBackupTrash && !values.cleanupBackupTrash));
+  const shownFiles = (remoteFiles || []).filter(file => !file.name.endsWith('.manifest.json') && file.path.toLowerCase().includes(search.trim().toLowerCase()));
+  const follow = action => action.view ? onOpen(action) : setTab(action.tab);
+  const errorText = [centralGoogleStartMutation, centralApplyMutation, uploadTestMutation, reconnectMutation, cleanupMutation, rulesMutation].find(item => item.isError)?.error.message;
+  const lastRun = uploadStatusQuery.data;
+
   return (
-    <div className="grid gap-5 xl:grid-cols-[1fr_1fr]">
-      <Card title="Backups no Google Drive" icon={Cloud} action={<StatusPill value={remoteBackupsQuery.isError || centralApplyMutation.isError ? 'warning' : driveConfigured ? 'online' : centralGoogle.connected ? 'warning' : 'disabled'} />} className="xl:col-span-2">
-        <div className="mb-4 grid gap-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-3 text-sm text-slate-700 lg:grid-cols-[minmax(0,1fr)_auto]">
-          <div>
-            <div className="font-medium text-slate-900">{remoteBackupsQuery.data?.target || (driveConfigured ? `${values.remote}:${values.path}` : centralConnectedPendingApply ? 'Google Drive autenticado; aplicando neste servidor' : 'Google Drive ainda nao aplicado')}</div>
-            <div className="text-xs text-slate-500">Use a Central para autorizar o Google Drive. O TronSoftOS aplica a configuracao local automaticamente; o upload de teste continua recomendado como conferencia final.</div>
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-              <StatusPill value={centralGoogleQuery.isError ? 'Central indisponivel' : centralGoogle.connected ? 'Google conectado' : 'Google pendente'} />
-              <span className={googleAccountEmail ? 'font-medium text-slate-700' : 'text-amber-700'}>{googleAccountLabel}</span>
-              <span className={quota?.ok === false ? 'text-amber-700' : 'text-slate-500'}>{quotaLabel}</span>
-              {quota?.activationUrl ? <a className="font-medium text-sky-700 hover:text-sky-900" href={quota.activationUrl} target="_blank" rel="noreferrer">Habilitar Google Drive API</a> : null}
+    <div className="space-y-5">
+      <SubTabs
+        items={[{ id: 'situation', label: 'Situação', icon: Activity }, { id: 'files', label: 'Backups no Drive', icon: Cloud }, { id: 'settings', label: 'Conta e regras', icon: Settings }]}
+        active={tab}
+        onChange={setTab}
+      />
+      {errorText ? <Notice level="critical">Não foi feito: {errorText}</Notice> : null}
+      {tab === 'situation' ? (
+        <>
+          <StatusHeadline headline={headline} />
+          {waiting ? null : <ProblemList problems={problems} onFollow={follow} />}
+          {waiting ? null : (
+            <div className="grid gap-4 lg:grid-cols-3">
+              <Answer question="Os backups estão chegando?" level={arrival.level} value={arrival.text} detail={arrival.detail} />
+              <Answer question="Há espaço no Drive?" level={space.level} value={space.text} detail={space.detail} />
+              <Answer question="Por quanto tempo ficam guardados?" level={keep.level} value={keep.text} detail={keep.detail} />
             </div>
-            <div className="mt-2 text-xs text-slate-500">
-              Retencao remota: backups no Google Drive com mais de {values.remoteRetentionDays || 3} dia(s) serao removidos no proximo upload automatico.
-              {values.cleanupBackupTrash ? ' A limpeza inclui somente backups antigos da lixeira, dentro da pasta configurada.' : ''}
+          )}
+          {!waiting && space.folder !== null && space.total ? (
+            <Card title="O que ocupa o Drive" icon={HardDrive}>
+              <div className="flex h-3 gap-0.5 overflow-hidden rounded bg-slate-100" aria-hidden="true">
+                {[[space.folder, 'bg-sky-600'], [space.trash, 'bg-amber-500'], [space.other, 'bg-slate-500']].map(([bytes, color]) => bytes ? <div key={color} className={color} style={{ width: `${bytes / space.total * 100}%` }} /> : null)}
+              </div>
+              <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2 xl:grid-cols-4">
+                {[['Backups', space.folder, 'bg-sky-600'], ['Lixeira', space.trash, 'bg-amber-500'], ['Outros arquivos da conta', space.other, 'bg-slate-500'], ['Livre', space.free, 'bg-slate-100 border border-slate-300']].map(([label, bytes, color]) => (
+                  <div key={label} className="flex items-start gap-2"><span className={`mt-1 h-3 w-3 shrink-0 rounded-sm ${color}`} aria-hidden="true" /><div><dt className="text-slate-500">{label}</dt><dd className="font-semibold text-slate-950">{sizeText(bytes)}</dd></div></div>
+                ))}
+              </dl>
+              {space.daily ? <p className="mt-3 text-sm text-slate-500">São cerca de {sizeText(space.daily)} de backup por dia.{space.maxDays >= 1 ? ` Nesse ritmo, cabem até ${space.maxDays} ${space.maxDays === 1 ? 'dia' : 'dias'} com folga.` : ''}</p> : null}
+            </Card>
+          ) : null}
+          <Card title="Último envio automático" icon={Clock}>
+            <p className="text-sm text-slate-700">
+              {uploadStatusQuery.isPending ? 'Verificando...' : !lastRun?.ok ? 'Sem leitura do envio neste servidor.' : lastRun.running ? 'Enviando agora.' : lastRun.lastRunAt ? `${formatDateTime(lastRun.lastRunAt)}: ${lastRun.lastOk ? 'terminou sem erro' : 'falhou'}.` : 'Ainda não rodou desde que o servidor ligou.'}
+            </p>
+            {lastRun?.lastOk === false && lastRun.error ? <p className="mt-2 break-words text-sm text-slate-500">Mensagem do Google: {lastRun.error.message}</p> : null}
+          </Card>
+        </>
+      ) : null}
+      {tab === 'files' ? (
+        <Card title="Backups guardados no Google Drive" icon={Cloud}>
+          <p className="mb-3 text-sm text-slate-500">"Baixar" traz o arquivo para a pasta de backups deste servidor. Não restaura nem altera o banco em uso.</p>
+          <input value={search} onChange={event => setSearch(event.target.value)} placeholder="Procurar pelo nome do banco ou pela data no nome" aria-label="Procurar backup" className="mb-3 w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100" />
+          {remoteBackupsQuery.isError ? <Notice level="critical">Não foi possível listar o Drive: {remoteBackupsQuery.error.message}</Notice> : !driveConfigured ? <Notice level="warning">O Google Drive não está conectado.</Notice> : !remoteFiles ? <div className="text-sm text-slate-500">Carregando a lista...</div> : shownFiles.length ? (
+            <>
+              <div className="overflow-hidden rounded-md border border-slate-200">
+                {shownFiles.slice(0, 100).map(file => (
+                  <div key={file.path} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-slate-100 px-3 py-2 text-sm last:border-0">
+                    <span className="min-w-0 flex-1 basis-64 break-all font-medium">{file.path}</span>
+                    <span className="w-20 text-right tabular-nums text-slate-500">{sizeText(file.size)}</span>
+                    <span className="w-40 text-right tabular-nums text-slate-500">{formatDateTime(file.modifiedAt)}</span>
+                    <button type="button" disabled={downloadMutation.isPending || downloadJobQuery.data?.status === 'running'} onClick={() => downloadMutation.mutate(file.path)} className="rounded-md border border-slate-200 px-2 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-50">Baixar</button>
+                  </div>
+                ))}
+              </div>
+              <p className="mt-2 text-xs text-slate-500">{shownFiles.length > 100 ? `Mostrando os 100 mais novos de ${shownFiles.length}. Use a busca para achar os outros.` : `${shownFiles.length} ${shownFiles.length === 1 ? 'backup' : 'backups'}`}</p>
+            </>
+          ) : <Notice level="unknown">{search ? 'Nenhum backup com esse nome.' : 'Nenhum backup no Drive.'}</Notice>}
+          {downloadMutation.isError ? <div className="mt-3"><Notice level="critical">Não foi possível baixar: {downloadMutation.error.message}</Notice></div> : null}
+          {downloadJobQuery.data ? <div className="mt-4"><InlineTerminal job={downloadJobQuery.data} /></div> : null}
+        </Card>
+      ) : null}
+      {tab === 'settings' ? (
+        <div className="grid items-start gap-5 xl:grid-cols-2">
+          <Card title="Conta Google" icon={LogIn}>
+            <dl className="grid gap-2 text-sm">
+              <div className="flex flex-wrap justify-between gap-x-4"><dt className="text-slate-500">Situação</dt><dd className="font-medium text-slate-950">{driveConfigured ? 'Conectada' : centralApplyMutation.isPending ? 'Autorizada; aplicando neste servidor' : 'Não conectada'}</dd></div>
+              <div className="flex flex-wrap justify-between gap-x-4"><dt className="text-slate-500">E-mail</dt><dd className="min-w-0 break-all font-medium text-slate-950">{googleAccountEmail || 'Não informado'}</dd></div>
+              <div className="flex flex-wrap justify-between gap-x-4"><dt className="text-slate-500">Pasta</dt><dd className="min-w-0 break-all font-medium text-slate-950">{values.path}</dd></div>
+            </dl>
+            {googleAuthPolling && !driveConfigured ? <div className="mt-4"><Notice level="info">Conclua a autorização na página do Google. Esta tela se atualiza sozinha.</Notice></div> : null}
+            <div className="mt-4 flex flex-wrap items-start gap-3">
+              {!driveConfigured ? (
+                <button type="button" disabled={centralGoogleStartMutation.isPending || centralGoogle.configured === false} onClick={() => centralGoogleStartMutation.mutate()} className="inline-flex items-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"><Cloud className="h-4 w-4" />Conectar conta Google</button>
+              ) : (
+                <button type="button" disabled={uploadTestMutation.isPending} onClick={() => uploadTestMutation.mutate()} className="inline-flex items-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"><UploadCloud className="h-4 w-4" />{uploadTestMutation.isPending ? 'Enviando...' : 'Fazer envio de teste'}</button>
+              )}
             </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 lg:justify-end">
-            <button
-              type="button"
-              disabled={centralGoogleStartMutation.isPending || centralGoogle.configured === false}
-              onClick={() => centralGoogleStartMutation.mutate()}
-              className="inline-flex items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-            >
-              <Cloud className="h-4 w-4" />
-              Autenticar Google
-            </button>
-            <button
-              type="button"
-              disabled={resetAuthMutation.isPending || (!driveConfigured && !centralGoogle.connected)}
-              onClick={() => {
-                if (window.confirm('Resetar a autenticacao local do Google Drive neste TronSoftOS? Depois use Autenticar Google novamente.')) resetAuthMutation.mutate();
-              }}
-              className="inline-flex items-center justify-center gap-2 rounded-md border border-amber-200 bg-white px-3 py-2 text-sm font-medium text-amber-800 hover:bg-amber-50 disabled:opacity-50"
-            >
-              <LogOut className="h-4 w-4" />
-              Resetar autenticacao
-            </button>
-            <button type="button" disabled={uploadTestMutation.isPending || (!driveConfigured && !centralGoogle.connected)} onClick={() => uploadTestMutation.mutate()} className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-50">
-              <UploadCloud className="h-4 w-4" />
-              Upload teste
-            </button>
-            <button
-              type="button"
-              disabled={cleanupMutation.isPending || !driveConfigured}
-              onClick={() => setCleanupConfirmOpen(true)}
-              className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-50"
-            >
-              <Trash2 className="h-4 w-4" />
-              Limpar Gdrive
-            </button>
-          </div>
+            {uploadTestMutation.isSuccess ? <div className="mt-3"><Notice level="ok">O teste chegou ao Drive. Ele envia só um arquivo pequeno, não os backups.</Notice></div> : null}
+            {driveConfigured ? (
+              <details className="mt-4 border-t border-slate-100 pt-4" open={problems.some(item => item.id === 'auth')}>
+                <summary className="cursor-pointer text-sm font-semibold text-slate-900">Reconectar ou trocar a conta Google</summary>
+                <p className="my-3 text-sm text-slate-600">A autorização atual é retirada e a página do Google abre para uma nova. Até você concluir, os backups ficam só neste servidor. Nada é apagado do Drive.</p>
+                <ConfirmAction label="Reconectar conta Google" icon={RefreshCw} confirmation="RECONECTAR" tone="amber" disabled={reconnectMutation.isPending} onConfirm={() => reconnectMutation.mutate()} />
+              </details>
+            ) : null}
+          </Card>
+          <Card title="Regras de envio" icon={Settings}>
+            <div className="grid gap-4 text-sm">
+              <Checkbox label="Enviar os backups para o Google Drive" checked={currentRules.enabled} onChange={value => setRules({ ...rules, enabled: value })} />
+              <Field label="Dias guardados no Drive (1 a 365)" type="number" value={rules?.remoteRetentionDays === null ? '' : currentRules.remoteRetentionDays} onChange={value => setRules({ ...rules, remoteRetentionDays: value === '' ? null : Number(value) })} />
+              {space.maxDays >= 1 ? <p className="text-slate-500">Pelo tamanho atual dos backups, cabem até {space.maxDays} {space.maxDays === 1 ? 'dia' : 'dias'} com folga.</p> : null}
+              <Checkbox label="Esvaziar da lixeira os backups vencidos" checked={currentRules.cleanupBackupTrash} onChange={value => setRules({ ...rules, cleanupBackupTrash: value })} />
+              <p className="text-slate-500">Só apaga da lixeira backups desta pasta, mais velhos que os dias acima. As cópias do servidor não mudam.</p>
+              {deletes ? <Notice level="warning">{beyond?.count ? `No próximo envio, ${beyond.count} ${beyond.count === 1 ? 'backup será apagado' : 'backups serão apagados'} do Drive (${sizeText(beyond.bytes)}), sem recuperação. ` : beyond && !remoteFiles ? 'No próximo envio, os backups mais velhos que isso serão apagados do Drive, sem recuperação. ' : ''}{currentRules.cleanupBackupTrash && !values.cleanupBackupTrash ? 'Os backups vencidos da lixeira também serão apagados de vez. ' : ''}Confira antes se há cópia no servidor.</Notice> : null}
+              {!currentRules.enabled && values.enabled ? <Notice level="critical">Sem o envio, os backups ficam só neste servidor.</Notice> : null}
+              {!driveConfigured ? <Notice level="unknown">Conecte a conta Google para mudar as regras.</Notice> : deletes || (!currentRules.enabled && values.enabled) ? (
+                <ConfirmAction label="Salvar as regras" icon={Save} confirmation={deletes ? 'APAGAR ANTIGOS' : 'PARAR ENVIO'} tone="red" disabled={rulesMutation.isPending || !daysValid} onConfirm={() => rulesMutation.mutate(currentRules)} />
+              ) : (
+                <button type="button" disabled={!rules || rulesMutation.isPending || !daysValid} onClick={() => rulesMutation.mutate(currentRules)} className="inline-flex items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 font-medium text-white hover:bg-slate-800 disabled:opacity-50"><Save className="h-4 w-4" />Salvar as regras</button>
+              )}
+              {rulesMutation.isSuccess && !rules ? <Notice level="ok">Regras salvas. Valem a partir do próximo envio.</Notice> : null}
+            </div>
+          </Card>
+          {driveConfigured ? (
+            <details className="rounded-lg border border-red-200 bg-white p-4 shadow-soft xl:col-span-2">
+              <summary className="cursor-pointer text-sm font-semibold text-red-700">Apagar todos os backups do Drive</summary>
+              <p className="my-3 text-sm text-slate-700">Apaga <b>tudo</b> o que está em {values.path}{remoteFiles ? ` (${remoteFiles.length} arquivos, ${sizeText(space.folder ?? remoteFiles.reduce((sum, file) => sum + file.size, 0))})` : ''}, sem passar pela lixeira. Não dá para recuperar. Para liberar espaço, prefira reduzir os dias guardados. Depois, os backups recentes do servidor sobem de novo.</p>
+              <ConfirmAction label="Apagar tudo do Drive" icon={Trash2} confirmation="APAGAR TUDO DO DRIVE" tone="red" disabled={cleanupMutation.isPending} onConfirm={() => cleanupMutation.mutate()} />
+              {cleanupMutation.isSuccess ? <div className="mt-3"><Notice level="ok">{cleanupMutation.data.removed} arquivos apagados, {sizeText(cleanupMutation.data.freedBytes)} liberados.</Notice></div> : null}
+            </details>
+          ) : null}
         </div>
-        {uploadTestMutation.isSuccess ? <div className="mb-3 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700">Upload OK: {uploadTestMutation.data.target}</div> : null}
-        {centralApplyMutation.isPending ? <div className="mb-3 rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-800">Google autenticado na Central. Aplicando rclone neste servidor...</div> : null}
-        {centralConnectedPendingApply && !centralApplyMutation.isPending && !centralApplyMutation.isError ? <div className="mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">Google conectado na Central, mas o rclone local ainda nao foi confirmado. O TronSoftOS esta tentando aplicar automaticamente.</div> : null}
-        {cleanupMutation.isSuccess ? <div className="mb-3 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700">Gdrive limpo: {cleanupMutation.data.removed} arquivo(s) removido(s), {formatBytesValue(cleanupMutation.data.freedBytes)} liberados.</div> : null}
-        {needsGoogleReconnect ? (
-          <div className="mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-3 text-sm text-amber-900">
-            <div className="font-medium">Autorizacao Google expirada ou revogada.</div>
-            <div className="mt-1">Use Resetar autenticacao e depois Autenticar Google para gerar uma nova autorizacao pela Central.</div>
-          </div>
-        ) : null}
-        {resetAuthMutation.isSuccess ? <div className="mb-3 rounded-md border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-700">{resetAuthMutation.data.message}</div> : null}
-        {centralGoogleStartMutation.isError || centralApplyMutation.isError || uploadTestMutation.isError || resetAuthMutation.isError || cleanupMutation.isError ? <div className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{centralGoogleStartMutation.error?.message || centralApplyMutation.error?.message || uploadTestMutation.error?.message || resetAuthMutation.error?.message || cleanupMutation.error?.message}</div> : null}
-        <div className="overflow-hidden rounded-md border border-slate-200">
-          {remoteFiles.length ? remoteFiles.slice(0, 30).map(file => (
-            <div key={file.path} className="grid grid-cols-[1fr_100px_170px_110px] items-center gap-3 border-b border-slate-100 px-3 py-2 text-sm last:border-0">
-              <span className="truncate font-medium" title={file.path}>{file.path}</span>
-              <span className="text-right text-slate-500">{formatBytes(file.size)}</span>
-              <span className="text-right text-slate-500">{file.modifiedAt ? new Date(file.modifiedAt).toLocaleString() : '-'}</span>
-              <button
-                type="button"
-                disabled={downloadMutation.isPending || file.path.endsWith('.manifest.json')}
-                onClick={() => downloadMutation.mutate(file.path)}
-                className="inline-flex items-center justify-center gap-2 rounded-md border border-slate-200 px-2 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-50"
-              >
-                <HardDrive className="h-3.5 w-3.5" />
-                Baixar
-              </button>
-            </div>
-          )) : <div className="px-3 py-8 text-center text-sm text-slate-500">{remoteBackupsQuery.isError ? remoteBackupsQuery.error.message : 'Nenhum backup remoto encontrado'}</div>}
-        </div>
-        {downloadMutation.isError ? <div className="mt-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{downloadMutation.error.message}</div> : null}
-        {downloadJobQuery.data ? <div className="mt-4"><InlineTerminal job={downloadJobQuery.data} /></div> : null}
-        <ConfirmDialog
-          open={cleanupConfirmOpen}
-          title="Limpar Gdrive"
-          message={`Apagar todos os arquivos em ${values.remote}:${values.path}? Esta acao libera espaco no Google Drive.`}
-          detail="A limpeza remove os arquivos do destino configurado sem enviar para a lixeira do Google Drive."
-          confirmLabel="Limpar Gdrive"
-          icon={Trash2}
-          tone="red"
-          busy={cleanupMutation.isPending}
-          onCancel={() => setCleanupConfirmOpen(false)}
-          onConfirm={() => {
-            cleanupMutation.mutate(undefined, { onSettled: () => setCleanupConfirmOpen(false) });
-          }}
-        />
-      </Card>
+      ) : null}
     </div>
   );
 }
@@ -2402,17 +2267,31 @@ function UpdatesView({ dashboard }) {
 }
 
 function EventsView() {
-  const eventsQuery = useQuery({ queryKey: ['events'], queryFn: () => api('/api/events'), refetchInterval: 10000 });
-  const events = eventsQuery.data?.events || [];
+  const [onlyProblems, setOnlyProblems] = useState(false);
+  const [search, setSearch] = useState('');
+  const eventsQuery = useQuery({ queryKey: ['events', 'history'], queryFn: () => api('/api/events?limit=500'), refetchInterval: 15000 });
+  const rows = filterEvents(eventsQuery.data?.events || [], { onlyProblems, search });
   return (
-    <Card title="Eventos" icon={Terminal}>
-      <div className="max-h-[520px] overflow-auto rounded-md bg-panel-950 p-3 font-mono text-xs text-slate-200 scrollbar-thin">
-        {events.length ? events.map(event => (
-          <div key={event.id} className="border-b border-white/10 py-2 last:border-0">
-            <span className="text-sky-300">{formatDateTime(event.createdAt)}</span> <span className="text-green-300">{event.type}</span> {JSON.stringify(event.details)}
-          </div>
-        )) : <div className="py-8 text-center text-slate-400">Sem eventos registrados</div>}
+    <Card title="O que aconteceu neste servidor" icon={Clock}>
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <input value={search} onChange={event => setSearch(event.target.value)} placeholder="Procurar" aria-label="Procurar evento" className="min-w-0 flex-1 basis-48 rounded-md border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-100" />
+        <Checkbox label="Só problemas e mudanças importantes" checked={onlyProblems} onChange={setOnlyProblems} />
       </div>
+      {eventsQuery.isError ? <Notice level="critical">Não foi possível carregar: {eventsQuery.error.message}</Notice> : eventsQuery.isPending ? <div className="text-sm text-slate-500">Carregando...</div> : rows.length ? (
+        <ol className="max-h-[36rem] overflow-auto">
+          {rows.map(row => (
+            <li key={row.id} className="flex flex-wrap gap-x-3 gap-y-1 border-b border-slate-100 py-2.5 text-sm last:border-0">
+              <span className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${timelineDot[row.level]}`} title={levelText[row.level]} />
+              <span className="w-40 shrink-0 tabular-nums text-slate-500">{formatDateTime(row.at)}</span>
+              <details className="min-w-0 flex-1 basis-60">
+                <summary className="cursor-pointer break-words text-slate-900">{row.text}</summary>
+                <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-md bg-slate-100 p-3 text-xs text-slate-700">{row.type}{'\n'}{JSON.stringify(row.details, null, 2)}</pre>
+              </details>
+            </li>
+          ))}
+        </ol>
+      ) : <Notice level="unknown">{onlyProblems || search ? 'Nada encontrado com esse filtro.' : 'Nenhum evento registrado.'}</Notice>}
+      <p className="mt-3 text-xs text-slate-500">Mostra os 500 mais recentes. Clique em uma linha para ver os detalhes técnicos.</p>
     </Card>
   );
 }
@@ -2427,7 +2306,7 @@ function ConfirmAction({ label, icon: Icon, confirmation, tone = 'slate', disabl
       : 'bg-slate-950 text-white hover:bg-slate-800';
   return (
     <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
-      <div className="mb-2 text-xs font-medium uppercase text-slate-500">Confirmacao exigida</div>
+      <div className="mb-2 text-xs font-medium uppercase text-slate-500">Confirmação exigida</div>
       <Field label={`Digite ${confirmation}`} value={value} onChange={setValue} placeholder={confirmation} />
       <button
         type="button"
@@ -2445,40 +2324,6 @@ function ConfirmAction({ label, icon: Icon, confirmation, tone = 'slate', disabl
   );
 }
 
-function ConfirmDialog({ open, title, message, detail, confirmLabel, icon: Icon, tone = 'slate', busy = false, onCancel, onConfirm }) {
-  if (!open) return null;
-  const confirmClass = tone === 'red'
-    ? 'bg-red-600 text-white hover:bg-red-700'
-    : tone === 'amber'
-      ? 'bg-amber-600 text-white hover:bg-amber-700'
-      : 'bg-slate-950 text-white hover:bg-slate-800';
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 px-4 py-6">
-      <div className="w-full max-w-md rounded-md border border-slate-200 bg-white shadow-xl">
-        <div className="flex items-start gap-3 border-b border-slate-100 px-4 py-4">
-          <div className="rounded-md bg-red-50 p-2 text-red-700">
-            {Icon ? <Icon className="h-5 w-5" /> : <AlertTriangle className="h-5 w-5" />}
-          </div>
-          <div className="min-w-0">
-            <div className="text-base font-semibold text-slate-950">{title}</div>
-            <div className="mt-1 text-sm text-slate-700">{message}</div>
-            {detail ? <div className="mt-2 text-xs text-slate-500">{detail}</div> : null}
-          </div>
-        </div>
-        <div className="flex flex-wrap justify-end gap-2 px-4 py-3">
-          <button type="button" disabled={busy} onClick={onCancel} className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white px-3 py-2 text-sm font-medium hover:bg-slate-50 disabled:opacity-50">
-            Cancelar
-          </button>
-          <button type="button" disabled={busy} onClick={onConfirm} className={`inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium disabled:opacity-50 ${confirmClass}`}>
-            {Icon ? <Icon className="h-4 w-4" /> : null}
-            {busy ? 'Aguarde...' : confirmLabel}
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function StrategyOption({ option, selected, onSelect }) {
   const tone = option.dangerous ? 'border-red-200 bg-red-50' : option.recommended ? 'border-green-200 bg-green-50' : 'border-slate-200 bg-white';
   return (
@@ -2492,8 +2337,8 @@ function StrategyOption({ option, selected, onSelect }) {
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-slate-950">{option.label}</span>
-            {option.recommended ? <StatusPill value="online" /> : null}
-            {option.dangerous ? <StatusPill value="critical" /> : null}
+            {option.recommended ? <span className="rounded border border-green-200 bg-green-50 px-2 py-0.5 text-xs font-medium text-green-700">Recomendado</span> : null}
+            {option.dangerous ? <span className="rounded border border-red-200 bg-red-50 px-2 py-0.5 text-xs font-medium text-red-700">Pode perder vendas</span> : null}
           </span>
           <span className="mt-1 block text-sm text-slate-600">{option.description}</span>
         </span>
@@ -2537,16 +2382,15 @@ function FailbackAssistant({ dashboard, onPrepared }) {
 
   return (
     <div className="space-y-5">
-      <Card title="Diagnostico do failback" icon={ShieldCheck} action={<StatusPill value={vipStatus.ok ? 'online' : vipStatus.reachable ? 'warning' : 'offline'} />}>
+      <Card title="Como está agora" icon={ShieldCheck} action={<StatusPill value={vipStatus.ok ? 'online' : vipStatus.reachable ? 'warning' : 'offline'} />}>
         <div className="grid gap-5 xl:grid-cols-2">
           <div className="grid gap-3 text-sm">
             {[
-              ['VIP', vipStatus.vip || cluster.vip || 'nao configurado'],
-              ['Respondendo por', holder.nodeName ? `${holder.nodeName} / ${holder.nodeRole || '-'}` : vipStatus.reachable ? 'no sem nome' : 'sem resposta'],
-              ['Este no possui VIP', vipStatus.localPresent ? 'sim' : 'nao'],
-              ['No local', `${data.local?.nodeName || cluster.nodeName || '-'} / ${data.local?.nodeRole || cluster.nodeRole || '-'}`],
-              ['IP local', data.local?.cidr || '-'],
-              ['No remoto configurado', remoteAddress || 'nao configurado']
+              ['Endereço da loja (VIP)', vipStatus.vip || cluster.vip || 'não configurado'],
+              ['Quem atende a loja', holder.nodeName ? `${holder.nodeName} (${roleText(holder.nodeRole)})` : vipStatus.reachable ? 'servidor sem nome' : 'ninguém responde'],
+              ['Este servidor', `${data.local?.nodeName || cluster.nodeName || '-'} (${roleText(data.local?.nodeRole || cluster.nodeRole)})`],
+              ['IP deste servidor', data.local?.cidr || '-'],
+              ['IP do outro servidor', remoteAddress || 'não configurado']
             ].map(([label, value]) => (
               <div key={label} className="flex items-center justify-between gap-4 border-b border-slate-100 pb-2">
                 <span className="text-slate-500">{label}</span>
@@ -2555,12 +2399,12 @@ function FailbackAssistant({ dashboard, onPrepared }) {
             ))}
           </div>
           <div className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-800">
-            O no que responde pelo VIP agora deve ser tratado como fonte da verdade por padrao. Se o banco for preparado manualmente, a producao permanece bloqueada ate a validacao final.
+            Os dados certos são os do servidor que atende a loja agora. Na dúvida, use a opção recomendada, que copia a partir dele.
           </div>
         </div>
       </Card>
 
-      <Card title="Topologia desejada" icon={GitBranch}>
+      <Card title="Como deve ficar" icon={GitBranch}>
         <form
           className="grid gap-4"
           onSubmit={event => {
@@ -2569,11 +2413,11 @@ function FailbackAssistant({ dashboard, onPrepared }) {
           }}
         >
           <div className="grid gap-3 md:grid-cols-2">
-            <Field label="Primary desejado" value={values.desiredPrimaryHost} onChange={value => setValue('desiredPrimaryHost', value)} placeholder="192.168.1.154" />
-            <Field label="Standby desejado" value={values.desiredStandbyHost} onChange={value => setValue('desiredStandbyHost', value)} placeholder="192.168.1.149" />
+            <Field label="IP do servidor que será o principal" value={values.desiredPrimaryHost} onChange={value => setValue('desiredPrimaryHost', value)} placeholder="192.168.1.154" />
+            <Field label="IP do servidor que será o reserva" value={values.desiredStandbyHost} onChange={value => setValue('desiredStandbyHost', value)} placeholder="192.168.1.149" />
           </div>
           <div>
-            <div className="mb-2 text-xs font-medium uppercase text-slate-500">Estrategia do banco</div>
+            <div className="mb-2 text-xs font-medium uppercase text-slate-500">De onde vêm os dados do banco</div>
             <div className="grid gap-3">
               {strategies.map(option => (
                 <StrategyOption
@@ -2587,18 +2431,18 @@ function FailbackAssistant({ dashboard, onPrepared }) {
           </div>
           {selectedStrategy.productionLocked !== false ? (
             <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-              Esta estrategia prepara o failback em modo protegido. O VIP/producao so deve ser liberado depois da validacao objetiva do banco e dos servicos.
+              A troca automática fica bloqueada até o banco ser conferido.
             </div>
           ) : (
             <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
-              Estrategia avancada: se o outro no recebeu lancamentos enquanto estava ativo, pode haver perda de dados.
+              Perigoso: as vendas feitas no outro servidor enquanto ele atendia podem ser perdidas.
             </div>
           )}
-          <Field label={`Confirmacao: digite ${expectedConfirmation}`} value={values.confirmation} onChange={value => setValue('confirmation', value)} placeholder={expectedConfirmation} />
+          <Field label={`Para confirmar, digite ${expectedConfirmation}`} value={values.confirmation} onChange={value => setValue('confirmation', value)} placeholder={expectedConfirmation} />
           <div className="flex flex-wrap items-center gap-3">
             <button disabled={mutation.isPending || !confirmationReady || !values.desiredPrimaryHost || !values.desiredStandbyHost} className="inline-flex items-center justify-center gap-2 rounded-md bg-slate-950 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50">
               <ShieldCheck className="h-4 w-4" />
-              Preparar failback protegido
+              Preparar a volta
             </button>
             {mutation.isSuccess ? <StatusPill value="prepared" /> : null}
             {mutation.isError ? <span className="text-sm text-red-700">{mutation.error.message}</span> : null}
@@ -2607,14 +2451,14 @@ function FailbackAssistant({ dashboard, onPrepared }) {
       </Card>
 
       {maintenanceFailback ? (
-        <Card title="Failback preparado" icon={CheckCircle2} action={<StatusPill value={maintenanceFailback.productionLocked ? 'blocked' : 'warning'} />}>
+        <Card title="Volta preparada: próximos passos" icon={CheckCircle2} action={<StatusPill value={maintenanceFailback.productionLocked ? 'blocked' : 'warning'} />}>
           <div className="grid gap-3 text-sm">
             {[
-              ['Primary desejado', maintenanceFailback.desiredPrimaryHost],
-              ['Standby desejado', maintenanceFailback.desiredStandbyHost],
-              ['Estrategia', maintenanceFailback.strategyLabel],
-              ['Producao bloqueada', maintenanceFailback.productionLocked ? 'sim' : 'nao'],
-              ['Validacao de banco exigida', maintenanceFailback.requiresDatabaseValidation ? 'sim' : 'nao']
+              ['Será o principal', maintenanceFailback.desiredPrimaryHost],
+              ['Será o reserva', maintenanceFailback.desiredStandbyHost],
+              ['Dados do banco', maintenanceFailback.strategyLabel],
+              ['Troca bloqueada até conferir', maintenanceFailback.productionLocked ? 'sim' : 'não'],
+              ['Precisa conferir o banco', maintenanceFailback.requiresDatabaseValidation ? 'sim' : 'não']
             ].map(([label, value]) => (
               <div key={label} className="flex items-center justify-between gap-4 border-b border-slate-100 pb-2">
                 <span className="text-slate-500">{label}</span>
@@ -2635,11 +2479,13 @@ function FailbackAssistant({ dashboard, onPrepared }) {
   );
 }
 
-function MaintenanceView({ dashboard }) {
+function MaintenanceView({ dashboard, onOpen }) {
   const queryClient = useQueryClient();
   const maintenanceQuery = useQuery({ queryKey: ['maintenance'], queryFn: () => api('/api/maintenance'), refetchInterval: 10000 });
-  const [tab, setTab] = useState('ha');
+  const [tab, setTab] = useState('situation');
   const [jobId, setJobId] = useState(null);
+  const diagnosticsQuery = useQuery({ queryKey: ['diagnostics'], queryFn: () => api('/api/diagnostics'), refetchInterval: 30000 });
+  const databaseQuery = useQuery({ queryKey: ['dashboard-database'], queryFn: () => api('/api/dashboard/database'), refetchInterval: 30_000, retry: 1 });
   const actionMutation = useMutation({
     mutationFn: ({ path, confirmation }) => postApi(path, { confirmation }),
     onSuccess: data => {
@@ -2660,87 +2506,107 @@ function MaintenanceView({ dashboard }) {
   const isHaMode = cluster.mode === 'ha';
   const busy = actionMutation.isPending || jobQuery.data?.status === 'running';
   const run = path => payload => actionMutation.mutate({ path, ...payload });
-  const maintenanceTabs = isHaMode ? [
-    { id: 'ha', label: 'Failover HA', icon: ShieldCheck },
-    { id: 'failback', label: 'Failback', icon: GitBranch },
-    { id: 'power', label: 'Energia', icon: Power },
-    { id: 'keepalived', label: 'Keepalived', icon: Network },
-    { id: 'diagnostics', label: 'Diagnostico', icon: CheckCircle2 },
-    { id: 'events', label: 'Eventos', icon: Terminal },
-    { id: 'settings', label: 'Ajustes', icon: Settings }
-  ] : [
-    { id: 'power', label: 'Energia', icon: Power },
-    { id: 'diagnostics', label: 'Diagnostico', icon: CheckCircle2 },
-    { id: 'events', label: 'Eventos', icon: Terminal },
+  const primary = cluster.nodeRole === 'primary';
+  const tabs = [
+    { id: 'situation', label: 'Situação', icon: Activity },
+    { id: 'power', label: 'Reiniciar ou desligar', icon: Power },
+    ...(isHaMode ? [{ id: 'ha', label: 'Pausar troca', icon: ShieldCheck }, { id: 'failback', label: 'Volta ao original', icon: GitBranch }] : []),
+    { id: 'events', label: 'Eventos', icon: Clock },
     { id: 'settings', label: 'Ajustes', icon: Settings }
   ];
-  const activeTab = maintenanceTabs.some(item => item.id === tab) ? tab : maintenanceTabs[0].id;
+  const activeTab = tabs.some(item => item.id === tab) ? tab : 'situation';
+  const health = healthSummary(diagnosticsQuery.isError ? null : diagnosticsQuery.data);
+  const hold = holdReading(data);
+  const power = powerChecks({ database: databaseQuery.isError ? null : databaseQuery.data, cluster, sync });
+  const ready = Boolean(maintenanceQuery.data) && !maintenanceQuery.isError;
 
   return (
     <div className="space-y-5">
-      <div className="grid gap-4 lg:grid-cols-4">
-        <Stat label="Nó atual" value={cluster.nodeName || '-'} detail={cluster.nodeRole || '-'} icon={Server} tone="sky" />
-        <Stat label={isHaMode ? 'Keepalived local' : 'HA local'} value={isHaMode ? (data.local?.keepalived || '-') : 'desativado'} detail={isHaMode ? (cluster.vip || 'VIP nao configurado') : 'servidor solo'} icon={Network} tone={isHaMode && data.local?.keepalived === 'active' ? 'green' : 'slate'} />
-        <Stat label={isHaMode ? 'Standby' : 'Sync HA'} value={isHaMode ? (sync.standbyHost || '-') : 'desativado'} detail={isHaMode ? (sync.enabled ? 'sync habilitado' : 'sync desabilitado') : 'sem rsync/standby'} icon={GitBranch} tone={isHaMode && sync.standbyHost ? 'green' : 'slate'} />
-        <Stat label="Hora servidor" value={formatDateTime(data.generatedAt)} detail="backend local" icon={FileClock} tone="slate" />
-      </div>
-
-      {jobQuery.data ? <ActionTerminal job={jobQuery.data} /> : null}
-
-      <SubTabs items={maintenanceTabs} active={activeTab} onChange={setTab} />
-
-      {activeTab === 'ha' ? (
-        <Card title="Failover em manutencao" icon={ShieldCheck} action={<StatusPill value={sync.standbyHost ? 'online' : 'warning'} />}>
-          <div className="mb-4 grid gap-3 text-sm">
-            {[
-              ['Host standby', sync.standbyHost || 'nao configurado'],
-              ['Usuario SSH', sync.sshUser || 'tronsoft'],
-              ['Porta SSH', sync.sshPort || 22],
-              ['Uso', 'parar keepalived no standby antes de reiniciar o primary sem failover']
-            ].map(([label, value]) => (
-              <div key={label} className="flex items-center justify-between gap-4 border-b border-slate-100 pb-2">
-                <span className="text-slate-500">{label}</span>
-                <span className="text-right font-medium text-slate-950">{value}</span>
-              </div>
-            ))}
-          </div>
-          <div className="grid gap-3 md:grid-cols-2">
-            <ConfirmAction label="Suspender failover no standby" icon={Square} confirmation="SUSPENDER STANDBY" tone="amber" disabled={busy || !sync.standbyHost} onConfirm={run('/api/maintenance/standby/keepalived/stop')} />
-            <ConfirmAction label="Reativar failover no standby" icon={Play} confirmation="REATIVAR STANDBY" disabled={busy || !sync.standbyHost} onConfirm={run('/api/maintenance/standby/keepalived/start')} />
-          </div>
-          {actionMutation.isError ? <div className="mt-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{actionMutation.error.message}</div> : null}
-        </Card>
+      <SubTabs items={tabs} active={activeTab} onChange={setTab} />
+      {maintenanceQuery.isError ? <Notice level="critical">Não foi possível ler este servidor: {maintenanceQuery.error.message}</Notice> : null}
+      {isHaMode && hold.active && !hold.canResume && activeTab !== 'ha' ? (
+        <Notice level="warning">
+          <b>A troca automática está pausada{hold.since ? ` desde ${formatDateTime(hold.since)}` : ''}.</b> Se o principal parar, o reserva não assume. <button type="button" className="font-semibold underline" onClick={() => setTab('ha')}>Ver detalhes</button>
+        </Notice>
       ) : null}
+      {jobQuery.data ? <ActionTerminal job={jobQuery.data} /> : null}
+      {actionMutation.isError ? <Notice level="critical">Não foi feito: {actionMutation.error.message}</Notice> : null}
 
-      {activeTab === 'failback' ? <FailbackAssistant dashboard={dashboard} /> : null}
+      {activeTab === 'situation' ? (
+        <>
+          <StatusHeadline headline={diagnosticsQuery.isPending ? { level: 'unknown', text: 'Verificando este servidor...' } : health.headline} />
+          <ProblemList problems={health.problems} onFollow={onOpen} />
+          <div className="grid gap-4 lg:grid-cols-3">
+            <Stat label="Este servidor" value={cluster.nodeName || dashboard.cluster.nodeName || '-'} detail={isHaMode ? roleText(cluster.nodeRole) : 'Trabalha sozinho, sem reserva'} icon={Server} tone="sky" />
+            <Stat label="Tempo ligado" value={formatDurationSeconds(dashboard.hostUptimeSeconds)} detail="desde a última vez que iniciou" icon={FileClock} tone="slate" />
+            <Stat label="Hora do servidor" value={data.generatedAt ? new Date(data.generatedAt).toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : '-'} detail={data.generatedAt ? new Date(data.generatedAt).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : 'sem leitura'} icon={Clock} tone="slate" />
+          </div>
+          <Card title="Verificações" icon={CheckCircle2} action={<button type="button" onClick={() => diagnosticsQuery.refetch()} disabled={diagnosticsQuery.isFetching} className="inline-flex items-center gap-2 rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-50"><RefreshCw className="h-3.5 w-3.5" />{diagnosticsQuery.isFetching ? 'Verificando' : 'Verificar de novo'}</button>}>
+            {health.rows.length ? (
+              <ul className="grid gap-2 text-sm">
+                {health.rows.map(row => <Check key={row.id} state={row.level === 'ok' ? true : row.level === 'critical' ? false : null}><b className="font-medium text-slate-900">{row.label}</b>{row.level === 'ok' ? <span className="text-slate-500">: certo</span> : <span className="break-all text-slate-600">: {row.detail}</span>}</Check>)}
+              </ul>
+            ) : <Notice level="unknown">{diagnosticsQuery.isPending ? 'Verificando...' : `Sem leitura${diagnosticsQuery.error ? `: ${diagnosticsQuery.error.message}` : ''}`}</Notice>}
+          </Card>
+        </>
+      ) : null}
 
       {activeTab === 'power' ? (
-        <Card title="Energia do host local" icon={Power} action={<StatusPill value="critico" />}>
-          <div className="mb-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-            {isHaMode
-              ? 'Em primary com standby configurado, o TronSoftOS suspende o failover no standby antes de reiniciar ou desligar este host.'
-              : 'Servidor solo: reiniciar ou desligar afeta somente este host. Nao ha failover ou standby para suspender.'}
-          </div>
-          <div className="grid gap-3 md:grid-cols-2">
-            <ConfirmAction label="Reiniciar host" icon={RefreshCw} confirmation="REINICIAR HOST" tone="amber" disabled={busy} onConfirm={run('/api/maintenance/host/reboot')} />
-            <ConfirmAction label="Desligar host" icon={Power} confirmation="DESLIGAR HOST" tone="red" disabled={busy} onConfirm={run('/api/maintenance/host/poweroff')} />
-          </div>
-        </Card>
-      ) : null}
-
-      {activeTab === 'keepalived' ? (
-        <Card title="Keepalived local" icon={Network}>
-          <div className="mb-4 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
-            Use estes controles apenas quando estiver operando diretamente no no correto. Em manutencao planejada do primary, normalmente voce suspende o keepalived no standby.
-          </div>
-          <div className="grid gap-3 md:grid-cols-2">
-            <ConfirmAction label="Parar keepalived local" icon={Square} confirmation="SUSPENDER LOCAL" tone="amber" disabled={busy} onConfirm={run('/api/maintenance/local/keepalived/stop')} />
-            <ConfirmAction label="Iniciar keepalived local" icon={Play} confirmation="REATIVAR LOCAL" disabled={busy} onConfirm={run('/api/maintenance/local/keepalived/start')} />
+        <Card title="Reiniciar ou desligar este servidor" icon={Power}>
+          <Notice level={power.stopsStore ? 'critical' : 'warning'}><b>{ready ? power.effect : 'Carregando os dados deste servidor...'}</b></Notice>
+          <p className="mb-2 mt-4 text-sm font-medium text-slate-900">Confira antes</p>
+          <ul className="mb-5 grid gap-2 text-sm text-slate-700">{power.checks.map(item => <Check key={item.id} state={item.state}>{item.text}</Check>)}</ul>
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="text-sm">
+              <div className="font-semibold text-slate-900">Reiniciar</div>
+              <p className="mb-3 mt-1 text-slate-600">O servidor volta sozinho, normalmente em alguns minutos.{isHaMode && primary && sync.standbyHost ? ' Depois, reative a troca automática.' : ''}</p>
+              <ConfirmAction label="Reiniciar o servidor" icon={RefreshCw} confirmation="REINICIAR HOST" tone="amber" disabled={busy || !ready} onConfirm={run('/api/maintenance/host/reboot')} />
+            </div>
+            <div className="text-sm">
+              <div className="font-semibold text-slate-900">Desligar</div>
+              <p className="mb-3 mt-1 text-slate-600">O servidor <b>não volta sozinho</b>. Alguém precisa apertar o botão dele na loja.</p>
+              <ConfirmAction label="Desligar o servidor" icon={Power} confirmation="DESLIGAR HOST" tone="red" disabled={busy || !ready} onConfirm={run('/api/maintenance/host/poweroff')} />
+            </div>
           </div>
         </Card>
       ) : null}
 
-      {activeTab === 'diagnostics' ? <DiagnosticsView /> : null}
+      {activeTab === 'ha' ? (
+        <>
+          <StatusHeadline headline={!ready ? { level: 'unknown', text: 'Verificando...' } : hold.active ? { level: 'warning', text: `A troca automática está pausada${hold.since ? ` desde ${formatDateTime(hold.since)}` : ''}` } : { level: 'info', text: 'Este servidor não registra nenhuma pausa na troca automática' }} />
+          <Card title={hold.active ? 'Reativar a troca automática' : 'Pausar a troca automática'} icon={ShieldCheck}>
+            <p className="mb-4 text-sm text-slate-600">{hold.active ? 'Reative assim que terminar a manutenção. Até lá, se o principal parar, a loja fica sem sistema.' : 'Use antes de uma manutenção no principal, para o reserva não assumir enquanto ele estiver fora. A loja não é afetada agora.'}</p>
+            {!primary ? <Notice level="info">Isto é feito pelo painel do servidor principal.</Notice> : !sync.standbyHost ? <Notice level="warning">Nenhum servidor reserva está configurado.</Notice> : (
+              <div className="grid items-start gap-4 md:grid-cols-2">
+                {hold.active ? <ConfirmAction label="Reativar" icon={Play} confirmation="REATIVAR STANDBY" disabled={busy} onConfirm={run('/api/maintenance/standby/keepalived/start')} /> : <ConfirmAction label="Pausar" icon={Square} confirmation="SUSPENDER STANDBY" tone="amber" disabled={busy} onConfirm={run('/api/maintenance/standby/keepalived/stop')} />}
+                {hold.active ? null : (
+                  <details className="text-sm">
+                    <summary className="cursor-pointer font-medium text-slate-700">O reserva acusa uma pausa que não aparece aqui</summary>
+                    <p className="my-3 text-slate-600">Reativar é seguro: libera o reserva para assumir de novo.</p>
+                    <ConfirmAction label="Reativar no reserva" icon={Play} confirmation="REATIVAR STANDBY" disabled={busy} onConfirm={run('/api/maintenance/standby/keepalived/start')} />
+                  </details>
+                )}
+              </div>
+            )}
+          </Card>
+          <details className="rounded-lg border border-slate-200 bg-white p-4 shadow-soft">
+            <summary className="cursor-pointer text-sm font-semibold text-slate-900">Controle do endereço da loja neste servidor (Keepalived)</summary>
+            <p className="my-3 text-sm text-slate-600">O Keepalived coloca o endereço da loja no servidor certo. Neste servidor, ele está: <b>{data.local?.keepalived === 'active' ? 'ativo' : data.local?.keepalived === 'inactive' ? 'parado' : 'sem leitura'}</b>. Use só com orientação do suporte ou quando a tela Cluster HA pedir.</p>
+            {primary ? <div className="mb-3"><Notice level="critical">Este é o principal. Se o Keepalived parar aqui, os caixas perdem o endereço da loja.</Notice></div> : null}
+            <div className="grid gap-3 md:grid-cols-2">
+              <ConfirmAction label="Parar neste servidor" icon={Square} confirmation="SUSPENDER LOCAL" tone={primary ? 'red' : 'amber'} disabled={busy} onConfirm={run('/api/maintenance/local/keepalived/stop')} />
+              <ConfirmAction label="Iniciar neste servidor" icon={Play} confirmation="REATIVAR LOCAL" disabled={busy} onConfirm={run('/api/maintenance/local/keepalived/start')} />
+            </div>
+          </details>
+        </>
+      ) : null}
+
+      {activeTab === 'failback' ? (
+        <>
+          <Notice level="info">Não é obrigatório: o servidor que assumiu pode continuar como principal. Se precisar voltar, faça com a casa fechada. Esta tela <b>prepara e protege</b> a volta; ela não move a loja sozinha.</Notice>
+          <FailbackAssistant dashboard={dashboard} />
+        </>
+      ) : null}
       {activeTab === 'events' ? <EventsView /> : null}
       {activeTab === 'settings' ? <SettingsView dashboard={dashboard} /> : null}
     </div>
@@ -2772,7 +2638,7 @@ function NetworkSettings() {
   const setValue = (key, value) => setForm(previous => ({ ...(previous || values), [key]: value }));
 
   return (
-    <Card title="Rede do host" icon={Network} action={networkQuery.isFetching ? <StatusPill value="atualizando" /> : null}>
+    <Card title="Rede deste servidor" icon={Network} action={networkQuery.isFetching ? <StatusPill value="atualizando" /> : null}>
       <div className="grid gap-5 xl:grid-cols-[0.8fr_1.2fr]">
         <div className="space-y-3 text-sm">
           <div className="flex justify-between border-b border-slate-100 pb-2"><span className="text-slate-500">Interface atual</span><span className="font-medium">{currentInterface}</span></div>
@@ -2791,6 +2657,7 @@ function NetworkSettings() {
             mutation.mutate(values);
           }}
         >
+          <div className="md:col-span-2"><Notice level="warning">Mudar o IP derruba os programas que usam o endereço atual, e este painel passa a abrir no endereço novo. Faça com a casa fechada.</Notice></div>
           <Field label="Interface" value={values.interfaceName} onChange={value => setValue('interfaceName', value)} placeholder="eth0" />
           <Field label="IP fixo/CIDR" value={values.addressCidr} onChange={value => setValue('addressCidr', value)} placeholder="192.168.1.50/24" />
           <Field label="Gateway" value={values.gateway} onChange={value => setValue('gateway', value)} placeholder="192.168.1.1" />
@@ -2909,7 +2776,7 @@ function CentralSettings() {
   const setValue = (key, value) => setForm(previous => ({ ...(previous || values), [key]: value }));
 
   return (
-    <Card title="Central TronSoftOS" icon={Cloud} action={<StatusPill value={central.tokenConfigured ? 'online' : 'warning'} />}>
+    <Card title="Central TronSystem" icon={Cloud} action={<StatusPill value={central.tokenConfigured ? 'online' : 'warning'} />}>
       <div className="grid gap-5 xl:grid-cols-[0.85fr_1.15fr]">
         <div className="space-y-3 text-sm">
           <div className="flex justify-between gap-4 border-b border-slate-100 pb-2">
@@ -2993,7 +2860,7 @@ function MaintenanceSshTunnelSettings() {
   const busy = cloudflareQuery.isFetching || mutation.isPending;
 
   return (
-    <Card title="SSH de manutencao pelo Cloudflare" icon={Terminal} action={<StatusPill value={values.maintenanceSshEnabled ? 'online' : 'disabled'} />}>
+    <Card title="Acesso remoto do suporte (SSH pelo Cloudflare)" icon={Terminal} action={<StatusPill value={values.maintenanceSshEnabled ? 'online' : 'disabled'} />}>
       <form
         className="grid gap-3 md:grid-cols-2"
         onSubmit={event => {
@@ -3002,9 +2869,9 @@ function MaintenanceSshTunnelSettings() {
         }}
       >
         <div className="md:col-span-2">
-          <Checkbox label="Habilitar SSH de manutencao pelo tunnel" checked={values.maintenanceSshEnabled} onChange={value => setValue('maintenanceSshEnabled', value)} />
+          <Checkbox label="Permitir o acesso remoto do suporte" checked={values.maintenanceSshEnabled} onChange={value => setValue('maintenanceSshEnabled', value)} />
         </div>
-        <Field label="Hostname SSH de manutencao" value={values.maintenanceSshHostname || ''} onChange={value => setValue('maintenanceSshHostname', value)} placeholder="ssh-cliente.tronsoft.app.br" />
+        <Field label="Endereço de acesso" value={values.maintenanceSshHostname || ''} onChange={value => setValue('maintenanceSshHostname', value)} placeholder="ssh-cliente.tronsoft.app.br" />
         <Field label="Servico Cloudflare" value={cloudflare.maintenanceSshService || 'ssh://host.docker.internal:22'} readOnly />
         <div className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-800 md:col-span-2">
           Crie o Public Hostname no painel da Cloudflare apontando para o servico SSH acima. O token do tunnel continua na guia Cloudflare.
@@ -3456,12 +3323,12 @@ function AuthenticatedApp({ user, onLogout }) {
     dashboard: <DashboardView dashboard={dashboard} loading={!dashboardQuery.data} onOpen={openDestination} />,
     apps: <AppsView dashboard={dashboard} actionPending={appActionPending} actionJob={actionJobQuery.data} onAction={(app, action, payload = {}) => actionMutation.mutate({ app, action, ...payload })} />,
     tronfire: <TronFireView key={databaseSection} initialSection={databaseSection} />,
-    cluster: <ClusterView dashboard={dashboard} />,
-    backups: <BackupsView dashboard={dashboard} />,
+    cluster: <ClusterView dashboard={dashboard} loading={!dashboardQuery.data} onOpen={openDestination} />,
+    backups: <BackupsView dashboard={dashboard} loading={!dashboardQuery.data} onOpen={openDestination} />,
     drive: <DriveView />,
     cloudflare: <CloudflareView dashboard={dashboard} />,
     updates: <UpdatesView dashboard={dashboard} />,
-    maintenance: <MaintenanceView dashboard={dashboard} />
+    maintenance: <MaintenanceView dashboard={dashboard} onOpen={openDestination} />
   }[active];
 
   return (
@@ -3553,7 +3420,7 @@ function AuthenticatedApp({ user, onLogout }) {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2 font-medium">
                 <AlertTriangle className="h-4 w-4" />
-                Manutencao HA ativa ha {formatDurationFrom(haMaintenance.startedAt)}: failover suspenso no standby{haMaintenance.standbyHost ? ` (${haMaintenance.standbyHost})` : ''}.
+                Troca automática pausada há {formatDurationFrom(haMaintenance.startedAt)}: se o principal parar, o reserva{haMaintenance.standbyHost ? ` (${haMaintenance.standbyHost})` : ''} não assume.
               </div>
               <button
                 type="button"
@@ -3562,7 +3429,7 @@ function AuthenticatedApp({ user, onLogout }) {
                 className="inline-flex items-center gap-2 rounded-md bg-amber-950 px-3 py-2 text-xs font-medium uppercase text-white hover:bg-amber-900 disabled:opacity-50"
               >
                 <Play className="h-4 w-4" />
-                Reativar failover
+                Reativar
               </button>
             </div>
             {reactivateFailoverMutation.isError ? <div className="mt-2 text-xs text-red-700">{reactivateFailoverMutation.error.message}</div> : null}

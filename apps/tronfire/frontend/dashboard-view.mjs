@@ -1,5 +1,5 @@
 // Cartoes, avisos e graficos do dashboard do banco. Sem acesso a rede nem ao DOM.
-import { ageText, backupReading, databaseHref, escapeHtml, finiteNumber, gapReading, integerText, levelColor } from './database-view.mjs?v=0.1.160';
+import { ageText, backupReading, databaseHref, escapeHtml, finiteNumber, gapReading, integerText, levelColor } from './database-view.mjs?v=0.1.161';
 
 const GB = 1024 ** 3;
 const MB = 1024 ** 2;
@@ -14,7 +14,7 @@ export const dashboardCharts = [
   { title: 'Duração dos backups', unit: value => `${decimal(value)} min`, bars: true, database: true, tab: 'backups', series: [['backup', 'Duração']], empty: 'Nenhum backup concluído neste período.' },
   { title: 'Espaço usado em disco', unit: percent, max: 100, limits: [[85, 'atenção'], [95, 'crítico']], series: [['diskData', 'Bancos'], ['diskBackup', 'Backups']] },
   { title: 'Tamanho do banco', unit: value => `${decimal(value, 2)} GB`, scale: GB, zoom: true, database: true, series: [['size', 'Tamanho']] },
-  { title: 'Gravação em disco do Firebird', unit: value => `${decimal(value, 2)} MB/s`, scale: MB, series: [['write', 'Gravação']] }
+  { title: 'Gravação em disco do servidor', unit: value => `${decimal(value, 2)} MB/s`, scale: MB, series: [['write', 'Gravação']], empty: 'Este histórico começa na versão 0.1.161.' }
 ];
 
 // Bancos e backups quase sempre ficam no mesmo disco: uma linha so, em vez de duas sobrepostas.

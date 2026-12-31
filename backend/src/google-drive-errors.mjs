@@ -18,6 +18,9 @@ export function googleDriveErrorDetails(error) {
       message: 'Autorizacao do Google Drive expirou ou foi revogada. Reautorize o Google Drive. Se o client OAuth estiver em Producao, confira revogacao manual, limite de refresh tokens do Google ou troca de grant pela mesma conta.'
     };
   }
+  if (/storageQuotaExceeded|storage quota has been exceeded/i.test(raw)) {
+    return { code: 'google_drive_full', activationUrl: '', message: 'O Google Drive esta cheio: a conta nao tem espaco para novos backups.' };
+  }
   if (/network is unreachable|dial tcp \[[0-9a-f:]+\]:443/i.test(raw)) {
     return {
       code: 'google_drive_ipv6_unreachable',

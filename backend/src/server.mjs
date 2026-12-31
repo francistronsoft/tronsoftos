@@ -17,6 +17,9 @@ import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createFirebirdMonitorGate, firebirdScriptClass } from './firebird-monitor-gate.mjs';
 import { createEventLog, isRoutineEvent } from './event-log.mjs';
+import { driveUploadStatus } from './drive-upload-status.mjs';
+import { standbyHold } from './standby-hold.mjs';
+import { haTimeline } from './ha-timeline.mjs';
 import { activatePairingRuntime } from './pairing-runtime.mjs';
 import { normalizeDns, sameDns } from './network-dns.mjs';
 import { parsePingSummary, trafficBetween } from './network-metrics.mjs';
@@ -3988,6 +3991,9 @@ async function dashboard(options = {}) {
       message: 'Sync HA adiado: backup do TronFire em andamento; nova tentativa automatica ocorrera no proximo ciclo'
     });
   }
+  if (haMode && identity.nodeRole === 'primary' && cluster.maintenance?.active === true && cluster.maintenance.mode === 'ha') {
+    alerts.push({ severity: 'warning', message: 'Failover suspenso por manutencao: o reserva nao assume ate a troca automatica ser reativada' });
+  }
   if (haMode && cluster.failover?.maintenanceBlock?.active) {
     alerts.push({
       severity: cluster.failover.maintenanceBlock.expired ? 'critical' : 'warning',
@@ -4781,7 +4787,12 @@ function startHaSync() {
     const deferred = code === 12;
     job.status = code === 0 || deferred ? 'success' : 'failed';
     job.finishedAt = new Date().toISOString();
-    appendEvent(code === 0 ? 'HA_SYNC_FINISHED' : deferred ? 'HA_SYNC_DEFERRED' : 'HA_SYNC_FAILED', { standbyHost: settings.standbyHost, exitCode: code, stdout: job.stdout, stderr: job.stderr });
+    appendEvent(code === 0 ? 'HA_SYNC_FINISHED' : deferred ? 'HA_SYNC_DEFERRED' : 'HA_SYNC_FAILED', {
+      standbyHost: settings.standbyHost,
+      exitCode: code,
+      // A saida completa fica em logs/ha-sync; aqui, so o final e so quando falha.
+      ...(code === 0 || deferred ? {} : { stdout: String(job.stdout || '').slice(-2000), stderr: String(job.stderr || '').slice(-2000) })
+    });
   });
   appendEvent('HA_SYNC_STARTED', { standbyHost: settings.standbyHost, sshUser: settings.sshUser, sshPort: settings.sshPort, syncMode: settings.syncMode });
   return publicActionJob(job);
@@ -4899,6 +4910,8 @@ async function maybeDemoteReturnedPrimary() {
   return true;
 }
 
+let failoverBlockedLoggedFor = 0;
+
 async function maybeAutoFailover() {
   const identity = nodeIdentity();
   if (await maybeDemoteReturnedPrimary()) {
@@ -4940,7 +4953,9 @@ async function maybeAutoFailover() {
 
   const localTronfireHa = await tronfireHaStatus();
   if (!localTronfireHa?.allReady) {
-    appendEvent('HA_FAILOVER_AUTO_BLOCKED', { reason: 'standby nao esta READY', elapsedSeconds, tronfireHa: localTronfireHa });
+    // A checagem repete a cada poucos segundos: registra uma vez por queda.
+    if (failoverBlockedLoggedFor !== primaryDownSince) appendEvent('HA_FAILOVER_AUTO_BLOCKED', { reason: 'standby nao esta READY', elapsedSeconds, tronfireHa: localTronfireHa });
+    failoverBlockedLoggedFor = primaryDownSince;
     return;
   }
 
@@ -5001,7 +5016,7 @@ function persistUpdateJob(job, message = '') {
   });
 }
 
-function startCommandJob({ id = `${Date.now().toString(36)}-${Math.random().toString(16).slice(2)}`, app, action, command, args, env = process.env, cwd = appRoot, eventPrefix = 'MAINTENANCE', timeoutMs = 0 }) {
+function startCommandJob({ id = `${Date.now().toString(36)}-${Math.random().toString(16).slice(2)}`, app, action, command, args, env = process.env, cwd = appRoot, eventPrefix = 'MAINTENANCE', timeoutMs = 0, input = null }) {
   const job = {
     id,
     app,
@@ -5019,6 +5034,10 @@ function startCommandJob({ id = `${Date.now().toString(36)}-${Math.random().toSt
   actionJobs.set(id, job);
   persistUpdateJob(job);
   const child = spawn(command, args, { cwd, env, windowsHide: true });
+  if (input !== null) {
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  }
   let timedOut = false;
   let timeoutTimer = null;
   if (timeoutMs > 0) {
@@ -5173,23 +5192,23 @@ function assertHostLabel(value, label) {
 function failbackStrategyInfo(strategy) {
   return {
     sync_from_active: {
-      label: 'Sincronizar a partir do no ativo atual',
+      label: 'Copiar de quem atende a loja agora',
       productionLocked: true,
       recommended: true,
-      description: 'Usa quem esta respondendo pelo VIP agora como fonte da verdade antes de liberar producao.'
+      description: 'Leva os dados mais novos para o servidor que será o principal, antes de liberar a troca.'
     },
     manual_database: {
-      label: 'Preparar failback e aguardar banco manual',
+      label: 'O técnico coloca o banco à mão',
       productionLocked: true,
       recommended: false,
-      description: 'Organiza o HA em modo protegido. O tecnico sobe/restaura o banco e depois executa validacao final.'
+      description: 'Protege os dois servidores enquanto o técnico restaura e confere o banco.'
     },
     force_selected_database: {
-      label: 'Usar banco atual do servidor escolhido',
+      label: 'Usar o banco que já está no servidor escolhido',
       productionLocked: false,
       recommended: false,
       dangerous: true,
-      description: 'Avancado. Assume que o banco ja presente no servidor escolhido e o correto.'
+      description: 'Não copia nada: considera certo o banco que já está lá.'
     }
   }[strategy] || null;
 }
@@ -5260,10 +5279,10 @@ async function prepareFailback(body = {}) {
       preparedBy: 'tronsoftos',
       requiresDatabaseValidation: strategy !== 'force_selected_database',
       nextSteps: strategy === 'manual_database'
-        ? ['Subir/restaurar o banco manualmente no primary desejado.', 'Executar validacao final do banco.', 'Liberar producao somente apos health e banco OK.']
+        ? ['Restaure o banco no servidor que será o principal.', 'Confira o banco nele.', 'Só depois promova esse servidor, em Cluster HA > Trocar servidor.']
         : strategy === 'sync_from_active'
-        ? ['Sincronizar dados do no ativo atual para o primary desejado.', 'Validar banco no destino.', 'Mover/liberar VIP no primary desejado.']
-        : ['Confirmar auditoria de uso do banco atual.', 'Mover/liberar VIP no primary desejado.', 'Ressincronizar o outro no como standby.']
+        ? ['No servidor que atende a loja agora, sincronize em Cluster HA > Cópia para o reserva.', 'Confira se todos os bancos ficaram prontos no servidor que vai assumir.', 'Nele, promova em Cluster HA > Trocar servidor.']
+        : ['Confirme que nenhuma venda foi feita no outro servidor.', 'Promova o servidor escolhido, em Cluster HA > Trocar servidor.', 'Coloque o outro em recuperação e sincronize de novo.']
     }
   });
   const lock = blockClusterPromotion(`Failback em preparacao para ${desiredPrimaryHost}; producao ${strategyInfo.productionLocked === false ? 'pode ser liberada apos confirmacao avancada' : 'bloqueada ate validacao'}`);
@@ -5315,7 +5334,12 @@ function startStandbyKeepalived(action, body = {}) {
   if (!settings.standbyHost) throw new Error('host standby nao configurado no Sync HA');
   const sshUser = settings.sshUser || 'tronsoft';
   const sshPort = String(settings.sshPort || 22);
-  const remoteCommand = `sudo -n systemctl ${action} keepalived.service`;
+  const hold = standbyHold(action, {
+    token: internalTokenValue(),
+    port,
+    reason: action === 'stop' ? 'Manutencao no principal: troca automatica suspensa' : 'Manutencao no principal concluida',
+    timeoutMinutes: 120
+  });
   const knownHosts = path.join(stateDir, 'known_hosts');
   const identityFile = path.join(stateDir, 'ssh/id_ed25519');
   if (!fs.existsSync(identityFile)) throw new Error(`chave SSH nao encontrada: ${identityFile}`);
@@ -5351,8 +5375,9 @@ function startStandbyKeepalived(action, body = {}) {
       '-o', 'StrictHostKeyChecking=accept-new',
       '-o', `UserKnownHostsFile=${knownHosts}`,
       `${sshUser}@${settings.standbyHost}`,
-      remoteCommand
-    ]
+      hold.remoteCommand
+    ],
+    input: hold.input
   });
 }
 
@@ -5414,6 +5439,12 @@ function startHostPower(action, body = {}) {
   const settings = rawHaSyncSettings();
   const cmd = privilegedCommandArgs('/usr/local/sbin/tronsoftos-network', ['host-power', action]);
   if (identity.deploymentMode === 'ha' && (identity.nodeRole || 'primary') === 'primary' && settings.standbyHost) {
+    const hold = standbyHold('stop', {
+      token: internalTokenValue(),
+      port,
+      reason: `Principal vai ${action === 'reboot' ? 'reiniciar' : 'desligar'}: troca automatica suspensa`,
+      timeoutMinutes: 60
+    });
     const sshUser = settings.sshUser || 'tronsoft';
     const sshPort = String(settings.sshPort || 22);
     const knownHosts = path.join(stateDir, 'known_hosts');
@@ -5438,7 +5469,7 @@ function startHostPower(action, body = {}) {
       '-o', 'StrictHostKeyChecking=accept-new',
       '-o', `UserKnownHostsFile=${knownHosts}`,
       `${sshUser}@${settings.standbyHost}`,
-      'sudo -n systemctl stop keepalived.service'
+      hold.remoteCommand
     ];
     const commandLine = [
       ...sshArgs.map(shQuote),
@@ -5446,7 +5477,7 @@ function startHostPower(action, body = {}) {
       shQuote(cmd.command),
       ...cmd.args.map(shQuote)
     ].join(' ');
-    return startCommandJob({ app: 'host', action, command: '/bin/sh', args: ['-lc', commandLine] });
+    return startCommandJob({ app: 'host', action, command: '/bin/sh', args: ['-lc', commandLine], input: hold.input });
   }
   return startCommandJob({ app: 'host', action, ...cmd });
 }
@@ -6478,6 +6509,7 @@ async function handleApi(req, reply, url) {
   if (req.method === 'POST' && url.pathname === '/api/cluster/activate-local') return json(reply, 200, await activateLocalNode(await readBody(req).catch(() => ({}))));
   if (req.method === 'POST' && url.pathname === '/api/cluster/recovery-local') return json(reply, 200, await putLocalNodeInRecovery(await readBody(req).catch(() => ({}))));
   if (req.method === 'GET' && url.pathname === '/api/cluster/network-impact') return json(reply, 200, await clusterNetworkImpact(url.searchParams.get('proposed') || ''));
+  if (req.method === 'GET' && url.pathname === '/api/cluster/timeline') return json(reply, 200, { events: haTimeline((accept, limit) => eventLog.find(accept, limit)) });
   if (req.method === 'GET' && url.pathname === '/api/cluster/sync') return json(reply, 200, publicHaSyncSettings());
   if (req.method === 'GET' && url.pathname === '/api/cluster/sync/logs') return json(reply, 200, haSyncLogs(url.searchParams.get('file') || ''));
   if (req.method === 'PATCH' && url.pathname === '/api/cluster/sync') return json(reply, 200, writeHaSyncSettings(await readBody(req)));
@@ -6490,6 +6522,7 @@ async function handleApi(req, reply, url) {
   if (req.method === 'GET' && url.pathname === '/api/backups') return json(reply, 200, await backupStatus());
   if (req.method === 'GET' && url.pathname === '/api/backups/rclone') return json(reply, 200, publicRcloneSettings());
   if (req.method === 'PATCH' && url.pathname === '/api/backups/rclone') return json(reply, 200, writeRcloneSettings(await readBody(req)));
+  if (req.method === 'GET' && url.pathname === '/api/backups/rclone/upload-status') return json(reply, 200, await driveUploadStatus({ run, logDir: path.join(process.env.TRONSOFTOS_LOG_DIR || path.join(appRoot, 'logs'), 'rclone') }));
   if (req.method === 'POST' && url.pathname === '/api/backups/rclone/test') return json(reply, 200, await rcloneTest());
   if (req.method === 'POST' && url.pathname === '/api/backups/rclone/upload-test') return json(reply, 200, await rcloneUploadTest());
   if (req.method === 'POST' && url.pathname === '/api/backups/rclone/cleanup') return json(reply, 200, await rcloneCleanupRemoteBackups());

@@ -31,7 +31,7 @@ WITH rows AS (
   UNION ALL SELECT 'hostDisk', "createdAt", "diskUsedPercent"::float8 FROM rows WHERE "scope" = 'HOST'
   UNION ALL SELECT 'hostTemp', "createdAt", "temperatureCelsius"::float8 FROM rows WHERE "scope" = 'HOST'
   UNION ALL SELECT 'write', "createdAt", (("blockOutputBytes" - previous) / seconds)::float8 FROM rows
-    WHERE "scope" = 'FIREBIRD' AND "blockOutputBytes" >= previous AND seconds BETWEEN 1 AND 3600
+    WHERE "scope" = 'HOST' AND "blockOutputBytes" >= previous AND seconds BETWEEN 1 AND 3600
   UNION ALL SELECT CASE "target" WHEN '/firebird/data' THEN 'diskData' ELSE 'diskBackup' END, "createdAt", "diskUsedPercent"::float8 FROM rows WHERE "scope" = 'SERVER'
   UNION ALL SELECT 'size', "createdAt", "fileSizeBytes"::float8 FROM rows WHERE "scope" = 'DATABASE'
   UNION ALL SELECT 'gap', "createdAt", "fileSizeBytes"::float8 FROM rows WHERE "scope" = '${gapMetricScope}'

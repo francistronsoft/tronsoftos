@@ -83,6 +83,12 @@ case "/$RCLONE_BACKUP_PATH/" in
 esac
 
 mkdir -p "$LOG_DIR"
+# O rclone so acrescenta linhas: guarda no maximo o registro atual e um anterior.
+for log in upload retention trash-retention; do
+  if [ "$(stat -c %s "$LOG_DIR/$log.log" 2>/dev/null || echo 0)" -gt 20971520 ]; then
+    mv -f -- "$LOG_DIR/$log.log" "$LOG_DIR/$log.log.1"
+  fi
+done
 fix_rclone_config_permissions
 case "${RCLONE_REMOTE_RETENTION_DAYS:-3}" in
   ''|*[!0-9]*) RCLONE_REMOTE_RETENTION_DAYS=3 ;;

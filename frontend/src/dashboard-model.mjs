@@ -1,6 +1,6 @@
 // Regras do dashboard principal: o que precisa de atenção, para onde levar e os cartões. Sem rede nem DOM.
-import { ageText, backupReading, databaseHref, finiteNumber, gapReading, integerText } from '../../apps/tronfire/frontend/database-view.mjs?v=0.1.160';
-import { clock, latestReadings } from '../../apps/tronfire/frontend/dashboard-view.mjs?v=0.1.160';
+import { ageText, backupReading, databaseHref, finiteNumber, gapReading, integerText } from '../../apps/tronfire/frontend/database-view.mjs?v=0.1.161';
+import { clock, latestReadings } from '../../apps/tronfire/frontend/dashboard-view.mjs?v=0.1.161';
 
 const GB = 1024 ** 3;
 const decimal = value => value.toLocaleString('pt-BR', { maximumFractionDigits: 1 });

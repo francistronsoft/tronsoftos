@@ -3,6 +3,7 @@ import cron from 'node-cron';
 import { backupValidationFailurePolicy } from './validation-failure-policy.js';
 import { memoryAlertPolicy } from './memory-alert-policy.js';
 import { diskAlertPolicy } from './disk-alert-policy.js';
+import { parseDiskStats } from './disk-io.js';
 import { cleanupBackupLogs } from './backup-log-retention.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -660,14 +661,12 @@ function readProcessRssBytes(pid) {
   return match ? BigInt(match[1]) * 1024n : 0n;
 }
 
-function readProcessIoBytes(pid) {
+// O contador por processo exige permissao que o container nao tem; o do servidor pode ser lido.
+function readHostDiskIo() {
   try {
-    const io = fs.readFileSync(`${HOST_PROC_ROOT}/${pid}/io`, 'utf8');
-    const read = io.match(/^read_bytes:\s+(\d+)/m)?.[1] || '0';
-    const write = io.match(/^write_bytes:\s+(\d+)/m)?.[1] || '0';
-    return { readBytes: BigInt(read), writeBytes: BigInt(write) };
+    return parseDiskStats(fs.readFileSync(`${HOST_PROC_ROOT}/diskstats`, 'utf8'));
   } catch {
-    return { readBytes: 0n, writeBytes: 0n };
+    return null;
   }
 }
 
@@ -1017,13 +1016,6 @@ async function collectHostFirebirdMetrics() {
     const memoryUsageBytes = livePids.reduce((sum, pid) => sum + readProcessRssBytes(pid), 0n);
     const memoryLimitBytes = readHostMemTotalBytes();
     const memoryPercent = memoryLimitBytes ? Number(memoryUsageBytes * 10000n / memoryLimitBytes) / 100 : null;
-    const io = livePids.reduce((acc, pid) => {
-      const item = readProcessIoBytes(pid);
-      acc.readBytes += item.readBytes;
-      acc.writeBytes += item.writeBytes;
-      return acc;
-    }, { readBytes: 0n, writeBytes: 0n });
-
     await prisma.metricSnapshot.create({
       data: {
         scope: 'FIREBIRD',
@@ -1031,9 +1023,7 @@ async function collectHostFirebirdMetrics() {
         cpuPercent,
         memoryUsageBytes,
         memoryLimitBytes,
-        memoryPercent,
-        blockInputBytes: io.readBytes,
-        blockOutputBytes: io.writeBytes
+        memoryPercent
       }
     });
 
@@ -1089,6 +1079,7 @@ async function collectHostHardwareMetrics() {
       // Disk metrics are still collected separately by path; keep host CPU/memory snapshot.
     }
 
+    const diskIo = readHostDiskIo();
     await prisma.metricSnapshot.create({
       data: {
         scope: 'HOST',
@@ -1098,6 +1089,8 @@ async function collectHostHardwareMetrics() {
         memoryLimitBytes,
         memoryPercent,
         temperatureCelsius,
+        blockInputBytes: diskIo?.readBytes ?? null,
+        blockOutputBytes: diskIo?.writeBytes ?? null,
         ...disk
       }
     });
